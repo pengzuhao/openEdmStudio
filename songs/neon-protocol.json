@@ -85,6 +85,12 @@
           0.95,
           0.95
         ]
+      },
+      "eq": {
+        "lowCut": 26,
+        "low": 1.5,
+        "mid": -1.5,
+        "high": 1
       }
     },
     "drums": {
@@ -326,6 +332,12 @@
             0
           ]
         }
+      },
+      "eq": {
+        "lowCut": 145,
+        "low": 0,
+        "mid": 0.5,
+        "high": 2
       }
     },
     "bass": {
@@ -669,7 +681,14 @@
             "len": 0.8
           }
         ]
-      }
+      },
+      "eq": {
+        "lowCut": 30,
+        "low": 1.5,
+        "mid": 0.5,
+        "high": -1
+      },
+      "sidechainCurve": "tight"
     },
     "arp": {
       "label": "Melodic Arp",
@@ -1007,7 +1026,14 @@
           },
           null
         ]
-      }
+      },
+      "eq": {
+        "lowCut": 180,
+        "low": -2,
+        "mid": 1,
+        "high": 1.5
+      },
+      "sidechainCurve": "offbeat"
     },
     "pad": {
       "label": "Dark Pad",
@@ -1096,7 +1122,14 @@
             "vel": 0.86
           }
         ]
-      }
+      },
+      "eq": {
+        "lowCut": 165,
+        "low": -1.5,
+        "mid": -1,
+        "high": 1
+      },
+      "sidechainCurve": "pump"
     },
     "lead": {
       "label": "Cyber Lead",
@@ -1199,7 +1232,14 @@
           },
           null
         ]
-      }
+      },
+      "eq": {
+        "lowCut": 210,
+        "low": -1,
+        "mid": 1.5,
+        "high": 2
+      },
+      "sidechainCurve": "gentle"
     }
   },
   "arrangement": [
@@ -1311,6 +1351,108 @@
       },
       "filterStart": 0.92,
       "filterEnd": 0.34
+    }
+  ],
+  "automation": [
+    {
+      "id": "arp-cutoff",
+      "track": "arp",
+      "param": "cutoff",
+      "min": 200,
+      "max": 4800,
+      "enabled": true,
+      "points": [
+        {
+          "bar": 0,
+          "value": 360
+        },
+        {
+          "bar": 8,
+          "value": 680
+        },
+        {
+          "bar": 16,
+          "value": 820
+        },
+        {
+          "bar": 23.5,
+          "value": 3800
+        },
+        {
+          "bar": 23.75,
+          "value": 420
+        },
+        {
+          "bar": 24,
+          "value": 1150
+        },
+        {
+          "bar": 40,
+          "value": 460
+        },
+        {
+          "bar": 48,
+          "value": 1650
+        },
+        {
+          "bar": 51.75,
+          "value": 4300
+        },
+        {
+          "bar": 52,
+          "value": 1450
+        },
+        {
+          "bar": 68,
+          "value": 980
+        },
+        {
+          "bar": 72,
+          "value": 280
+        }
+      ]
+    },
+    {
+      "id": "bass-cutoff",
+      "track": "bass",
+      "param": "cutoff",
+      "min": 120,
+      "max": 1800,
+      "enabled": true,
+      "points": [
+        {
+          "bar": 0,
+          "value": 190
+        },
+        {
+          "bar": 16,
+          "value": 240
+        },
+        {
+          "bar": 23.75,
+          "value": 980
+        },
+        {
+          "bar": 24,
+          "value": 310
+        },
+        {
+          "bar": 40,
+          "value": 200
+        },
+        {
+          "bar": 52,
+          "value": 340
+        },
+        {
+          "bar": 68,
+          "value": 260
+        },
+        {
+          "bar": 72,
+          "value": 160
+        }
+      ]
     }
   ]
 }

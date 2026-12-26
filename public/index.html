@@ -37,6 +37,15 @@
       </div>
 
       <div class="topbar-group action-group">
+        <div class="seg-tabs" title="撤销 / 重做 (⌘Z / ⇧⌘Z)">
+          <button id="btn-undo" class="seg-tab" disabled title="撤销 (⌘Z)">↩</button>
+          <button id="btn-redo" class="seg-tab" disabled title="重做 (⇧⌘Z)">↪</button>
+        </div>
+        <div class="seg-tabs" id="ab-tabs" title="A/B 快照对比：随时切换对比两套调音方案">
+          <button class="seg-tab active" data-ab="A">A</button>
+          <button class="seg-tab" data-ab="B">B</button>
+          <button id="btn-ab-copy" class="seg-tab" title="将当前槽位复制到另一槽">A→B</button>
+        </div>
         <button id="btn-reload" class="btn btn-ghost" title="从磁盘重新读取配置文件">重载</button>
         <button id="btn-save" class="btn btn-secondary" title="保存配置到磁盘 (⌘S)">保存配置</button>
         <button id="btn-save-as" class="btn btn-ghost" title="另存为新的配置文件">另存为</button>
@@ -53,13 +62,29 @@
     <section class="timeline-bar" aria-label="多轨段落编排时间轴">
       <div class="timeline-header">
         <div class="timeline-header-left">
-          <span class="section-caption">多轨编排总览（点段落头跳播 · 双击循环 · 点下方音轨块切换样式 A/B/C/关）</span>
+          <span class="section-caption">多轨编排总览（点段落头跳播 · 双击循环 · 点音轨块切换样式）</span>
           <button id="btn-toggle-matrix" class="btn btn-xs btn-ghost active" title="展开/折叠多轨编排块">多轨编排: 开</button>
+          <button id="btn-toggle-auto" class="btn btn-xs btn-ghost active" title="展开/折叠自动化曲线编辑器">自动化曲线: 开</button>
         </div>
         <span id="song-meta" class="mono-muted">F minor · 72 bars · 2:17</span>
       </div>
       <div id="timeline-track" class="timeline-track"></div>
       <div id="arrangement-matrix" class="arrangement-matrix"></div>
+      <div id="automation-panel" class="automation-panel">
+        <div class="auto-toolbar">
+          <div class="auto-toolbar-left">
+            <span class="auto-badge">AUTOMATION</span>
+            <select id="auto-lane-select" class="select-input select-xs"></select>
+            <button id="btn-auto-toggle-enable" class="btn btn-xs btn-ghost active">已启用</button>
+            <button id="btn-auto-add" class="btn btn-xs btn-ghost" title="为当前选中轨道添加一条新的自动化曲线">+ 新增轨</button>
+            <button id="btn-auto-del" class="btn btn-xs btn-ghost" title="删除当前自动化曲线">删轨</button>
+          </div>
+          <span id="auto-readout" class="mono-muted">单击曲线加点 · 拖动调参数 · 双击控制点删除</span>
+        </div>
+        <div id="auto-canvas-wrap" class="auto-canvas-wrap">
+          <svg id="auto-svg" class="auto-svg" preserveAspectRatio="none"></svg>
+        </div>
+      </div>
     </section>
 
     <!-- Main Studio Workspace -->
@@ -86,9 +111,15 @@
           <div class="panel-head">
             <div class="panel-title-wrap">
               <span id="active-track-name" class="panel-title">Rolling Bass</span>
-              <span id="active-track-role" class="tag-muted">实时生效 · 拖动即听</span>
+              <div class="seg-tabs" id="inspector-tabs">
+                <button class="seg-tab active" data-insp="synth">合成器与发送</button>
+                <button class="seg-tab" data-insp="eq">3 段 EQ</button>
+                <button class="seg-tab" data-insp="sidechain">侧链塑形</button>
+              </div>
             </div>
-            <div class="panel-head-right" id="track-send-quick"></div>
+            <div class="panel-head-right" id="track-send-quick">
+              <span class="tag-muted">实时生效 · 拖动即听</span>
+            </div>
           </div>
           <div id="synth-grid" class="synth-grid"></div>
         </div>

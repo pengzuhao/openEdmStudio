@@ -1,6 +1,6 @@
 {
   "name": "open-edm-studio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "OpenEdmStudio — Local-first, config-driven Melodic Techno & EDM workstation with real-time Web Audio synthesis, multi-track arrangement matrix, 48kHz offline WAV/MP3 compilation, and multi-track MIDI export.",
   "license": "MIT",

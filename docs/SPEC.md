@@ -26,6 +26,8 @@ OpenEdmStudio solves this with a **persistent voice-pool synthesizer architectur
 | **Transition FX** | 1 Impact + 1 Riser voice | Sub-drop boom + wide bandpass crash burst (`impact: true`); tempo-synced sweeping bandpass noise + rising tension saw (`riser: true`) |
 | **Global Sends** | 2 stereo return buses | Procedural 2.0 s dark stereo Hall IR `ConvolverNode` (pre-delay 22 ms, 175 Hz–5.2 kHz damped); tempo-synced dotted-8th (`0.75 * beatSec`) cross-fed L/R Ping-Pong Delay |
 | **Master Chain** | 1 stereo bus | `masterSum (0.52)` → 28 Hz sub-HPF → Unity-Gain Soft Clipper (`oversample: 2x`) → Glue Compressor (`-14 dB`, 2.4:1) → Safety Limiter (`-1.5 dB`, 14:1) → Master Gain → Analyser (live only) |
+| **Per-Track EQ & Sidechain** | 6 channel strips | `highpass (lowCut 20–1200 Hz)` → `lowshelf (120 Hz)` → `peaking (1.25 kHz, Q=1.05)` → `highshelf (6.2 kHz)` (`±12 dB`) → shaped 1-beat sidechain (`tight` / `pump` / `offbeat` / `gentle`) |
+| **Automation Engine** | Step-accurate evaluator | `evaluateAutomation(song, trackId, param, exactBar)` piecewise-linearly interpolates `song.automation[]` breakpoints (`cutoff`, `resonance`, `reverb`, `delay`, `gain`) identically during live play and offline render |
 
 ### Unity-Gain Saturation & Headroom
 

@@ -1,9 +1,13 @@
 import {
   TRACK_IDS,
   DRUM_LANES,
+  SCALES,
+  ROOT_NAMES,
   validateSong,
   noteToMidi,
   midiToNote,
+  parseKeyString,
+  isMidiInScale,
   computeTotalBars,
   computeSongDurationSec,
   sanitizeSlug
@@ -87,6 +91,30 @@ const TRACK_COLORS = {
   lead: '#f472b6'
 };
 
+const SIDECHAIN_PRESETS = [
+  { id: 'tight', label: 'Tight 紧实 Techno' },
+  { id: 'pump', label: 'Pump 强抽吸' },
+  { id: 'offbeat', label: 'Offbeat 反拍切分' },
+  { id: 'gentle', label: 'Gentle 柔和呼吸' }
+];
+
+const SCALE_LABELS = {
+  minor: 'Natural Minor (小调)',
+  major: 'Major (大调)',
+  phrygian: 'Phrygian (暗黑)',
+  dorian: 'Dorian (律动)',
+  harmonicMinor: 'Harmonic Minor',
+  chromatic: 'Chromatic (全部半音)'
+};
+
+const AUTO_PARAM_META = {
+  cutoff: { label: 'Cutoff 滤波', min: 120, max: 5200, unit: 'Hz' },
+  resonance: { label: 'Resonance 共鸣', min: 0.6, max: 12, unit: '' },
+  reverb: { label: 'Reverb 混响发送', min: 0, max: 1, unit: '%' },
+  delay: { label: 'Delay 延迟发送', min: 0, max: 1, unit: '%' },
+  gain: { label: 'Gain 音量', min: 0, max: 1.25, unit: '%' }
+};
+
 // ── Application State ──────────────────────────────────────────────────────
 
 const state = {
@@ -96,14 +124,29 @@ const state = {
   dirty: false,
   selectedTrack: 'bass',
   selectedPattern: 'A',
-  seqMode: 'all', // 'all' = all tracks aligned simultaneously | 'single' = detailed single track
+  inspectorTab: 'synth', // 'synth' | 'eq' | 'sidechain'
+  seqMode: 'all',        // 'all' | 'single'
   matrixOpen: true,
-  patternBarPage: 0, // 0 = steps 0..15, 1 = steps 16..31
+  autoOpen: true,
+  selectedAutoId: null,
+  patternBarPage: 0,
   activeSectionIndex: 0,
   activeStep: -1,
   activeBar: 0,
   loopSectionIndex: null,
-  jsonOpen: false
+  jsonOpen: false,
+  // Piano Roll + Scale Lock
+  scaleRootPc: 5,        // F
+  scaleName: 'minor',
+  foldScale: true,
+  defaultNoteLen: 0.85,
+  // Undo/Redo & A/B Snapshots
+  undoStack: [],
+  redoStack: [],
+  lastCommittedJson: '',
+  historyTimer: null,
+  abSlot: 'A',
+  abSnapshots: { A: null, B: null }
 };
 
 // ── DOM References ─────────────────────────────────────────────────────────
@@ -120,6 +163,10 @@ const el = {
   bpmInput: document.getElementById('bpm-input'),
   spectrum: document.getElementById('spectrum'),
   btnReload: document.getElementById('btn-reload'),
+  btnUndo: document.getElementById('btn-undo'),
+  btnRedo: document.getElementById('btn-redo'),
+  abTabs: document.getElementById('ab-tabs'),
+  btnAbCopy: document.getElementById('btn-ab-copy'),
   btnSave: document.getElementById('btn-save'),
   btnSaveAs: document.getElementById('btn-save-as'),
   btnMidi: document.getElementById('btn-midi'),
@@ -128,12 +175,21 @@ const el = {
   banner: document.getElementById('banner'),
   songMeta: document.getElementById('song-meta'),
   btnToggleMatrix: document.getElementById('btn-toggle-matrix'),
+  btnToggleAuto: document.getElementById('btn-toggle-auto'),
   timelineTrack: document.getElementById('timeline-track'),
   arrangementMatrix: document.getElementById('arrangement-matrix'),
+  automationPanel: document.getElementById('automation-panel'),
+  autoLaneSelect: document.getElementById('auto-lane-select'),
+  btnAutoToggleEnable: document.getElementById('btn-auto-toggle-enable'),
+  btnAutoAdd: document.getElementById('btn-auto-add'),
+  btnAutoDel: document.getElementById('btn-auto-del'),
+  autoReadout: document.getElementById('auto-readout'),
+  autoSvg: document.getElementById('auto-svg'),
   workspace: document.getElementById('workspace'),
   mixerList: document.getElementById('mixer-list'),
   masterControls: document.getElementById('master-controls'),
   activeTrackName: document.getElementById('active-track-name'),
+  inspectorTabs: document.getElementById('inspector-tabs'),
   seqModeTabs: document.getElementById('seq-mode-tabs'),
   synthGrid: document.getElementById('synth-grid'),
   patternTabs: document.getElementById('pattern-tabs'),
@@ -174,6 +230,7 @@ const player = new LivePlayer({
     el.secReadout.textContent = sectionName;
 
     updateTimelinePlayhead(bar, step, sectionIndex);
+    updateAutoPlayhead(bar, step);
     updateStepPlayhead(step);
     if (secChanged) {
       updateMixerPatternBadges();
@@ -258,6 +315,7 @@ function hideBanner() {
 function formatParamValue(val, unit) {
   if (unit === '%') return `${Math.round(val * 100)}%`;
   if (unit === 'Hz') return `${Math.round(val)} Hz`;
+  if (unit === 'dB') return `${val > 0 ? '+' : ''}${Number(val).toFixed(1)} dB`;
   if (unit === 's') return `${Number(val).toFixed(2)}s`;
   if (unit === 'ct') return `${Math.round(val)} ct`;
   if (unit === 'pan') {
@@ -273,6 +331,97 @@ function formatDuration(sec) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function resetHistory(song) {
+  const snap = JSON.stringify(song);
+  state.undoStack = [];
+  state.redoStack = [];
+  state.lastCommittedJson = snap;
+  state.abSlot = 'A';
+  state.abSnapshots = { A: snap, B: null };
+  updateHistoryButtons();
+  updateAbUi();
+}
+
+function commitHistoryNow() {
+  clearTimeout(state.historyTimer);
+  state.historyTimer = null;
+  if (!state.song) return;
+  const nowJson = JSON.stringify(state.song);
+  if (nowJson === state.lastCommittedJson) return;
+  if (state.lastCommittedJson) {
+    state.undoStack.push(state.lastCommittedJson);
+    if (state.undoStack.length > 50) state.undoStack.shift();
+  }
+  state.lastCommittedJson = nowJson;
+  state.redoStack = [];
+  state.abSnapshots[state.abSlot] = nowJson;
+  updateHistoryButtons();
+}
+
+function scheduleHistoryCommit() {
+  clearTimeout(state.historyTimer);
+  state.historyTimer = setTimeout(commitHistoryNow, 320);
+}
+
+function applySnapshotJson(jsonStr, label) {
+  try {
+    state.song = JSON.parse(jsonStr);
+  } catch {
+    return;
+  }
+  state.lastCommittedJson = jsonStr;
+  state.abSnapshots[state.abSlot] = jsonStr;
+  state.dirty = true;
+  el.dirtyBadge.classList.remove('hidden');
+  player.setSong(state.song);
+  if (state.jsonOpen) el.jsonTextarea.value = JSON.stringify(state.song, null, 2);
+  ensureValidSelectedPattern();
+  renderAll();
+  updateHistoryButtons();
+  if (label) showBanner(label, 'info', 2200);
+}
+
+function performUndo() {
+  commitHistoryNow();
+  if (state.undoStack.length === 0) return;
+  const prev = state.undoStack.pop();
+  state.redoStack.push(state.lastCommittedJson);
+  applySnapshotJson(prev, '已撤销上一步修改');
+}
+
+function performRedo() {
+  if (state.redoStack.length === 0) return;
+  const next = state.redoStack.pop();
+  state.undoStack.push(state.lastCommittedJson);
+  applySnapshotJson(next, '已重做修改');
+}
+
+function updateHistoryButtons() {
+  el.btnUndo.disabled = state.undoStack.length === 0;
+  el.btnRedo.disabled = state.redoStack.length === 0;
+}
+
+function updateAbUi() {
+  el.abTabs.querySelectorAll('[data-ab]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.ab === state.abSlot);
+  });
+  el.btnAbCopy.textContent = state.abSlot === 'A' ? 'A→B' : 'B→A';
+}
+
+function switchAbSlot(slot) {
+  if (!state.song || slot === state.abSlot) return;
+  commitHistoryNow();
+  state.abSnapshots[state.abSlot] = JSON.stringify(state.song);
+  state.abSlot = slot;
+  if (!state.abSnapshots[slot]) {
+    state.abSnapshots[slot] = JSON.stringify(state.song);
+    showBanner(`已将当前配置克隆到快照 ${slot}，现在可以自由实验对比`, 'info', 3000);
+  } else {
+    applySnapshotJson(state.abSnapshots[slot], `已切换到快照 ${slot}`);
+  }
+  updateAbUi();
+}
+
 function markDirty(syncJson = true) {
   state.dirty = true;
   el.dirtyBadge.classList.remove('hidden');
@@ -282,6 +431,7 @@ function markDirty(syncJson = true) {
     if (syncJson && state.jsonOpen) {
       el.jsonTextarea.value = JSON.stringify(state.song, null, 2);
     }
+    scheduleHistoryCommit();
   }
 }
 
@@ -316,6 +466,11 @@ async function loadSong(slug) {
   state.loopSectionIndex = null;
   state.activeSectionIndex = 0;
   state.patternBarPage = 0;
+  const parsedKey = parseKeyString(data.song.key || 'F minor');
+  state.scaleRootPc = parsedKey.rootPc;
+  state.scaleName = parsedKey.scale;
+  state.selectedAutoId = data.song.automation?.[0]?.id || null;
+  resetHistory(data.song);
 
   el.dirtyBadge.classList.add('hidden');
   el.songSelect.value = data.slug;
@@ -383,6 +538,7 @@ function renderAll() {
   updateSongMeta();
   renderTimeline();
   renderArrangementMatrix();
+  renderAutomationPanel();
   renderMixer();
   renderMasterControls();
   renderTrackInspector();
@@ -653,13 +809,222 @@ function renderMasterControls() {
   el.masterControls.appendChild(swingRow);
 }
 
+// ── Interactive SVG Automation Curve Editor ────────────────────────────────
+
+function getSelectedAutoLane() {
+  const lanes = state.song?.automation;
+  if (!Array.isArray(lanes) || lanes.length === 0) return null;
+  let found = lanes.find((l) => l.id === state.selectedAutoId);
+  if (!found) {
+    found = lanes[0];
+    state.selectedAutoId = found.id;
+  }
+  return found;
+}
+
+function renderAutomationPanel() {
+  el.automationPanel.classList.toggle('hidden', !state.autoOpen);
+  if (!state.autoOpen || !state.song) return;
+
+  const lanes = Array.isArray(state.song.automation) ? state.song.automation : [];
+  el.autoLaneSelect.innerHTML = '';
+
+  if (lanes.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '暂无自动化轨（点「+ 新增轨」创建）';
+    el.autoLaneSelect.appendChild(opt);
+    el.btnAutoToggleEnable.disabled = true;
+    el.btnAutoDel.disabled = true;
+    el.autoSvg.innerHTML = '';
+    return;
+  }
+
+  for (const lane of lanes) {
+    const trLabel = lane.track === 'master' ? 'Master' : (state.song.tracks[lane.track]?.label || lane.track);
+    const pm = AUTO_PARAM_META[lane.param]?.label || lane.param;
+    const opt = document.createElement('option');
+    opt.value = lane.id;
+    opt.textContent = `${trLabel} · ${pm}${lane.enabled === false ? ' (停用)' : ''}`;
+    el.autoLaneSelect.appendChild(opt);
+  }
+
+  const lane = getSelectedAutoLane();
+  el.autoLaneSelect.value = lane.id;
+  el.btnAutoToggleEnable.disabled = false;
+  el.btnAutoDel.disabled = false;
+  const enabled = lane.enabled !== false;
+  el.btnAutoToggleEnable.textContent = enabled ? '已启用' : '已旁通';
+  el.btnAutoToggleEnable.classList.toggle('active', enabled);
+
+  drawAutomationSvg(lane);
+}
+
+function drawAutomationSvg(lane) {
+  const totalBars = Math.max(1, computeTotalBars(state.song));
+  const timeline = buildSectionTimeline(state.song);
+  const W = 1000;
+  const H = 74;
+  const PAD_Y = 8;
+  const innerH = H - PAD_Y * 2;
+  const minV = lane.min;
+  const maxV = lane.max;
+  const enabled = lane.enabled !== false;
+  const unit = AUTO_PARAM_META[lane.param]?.unit || '';
+
+  const barToX = (b) => (b / totalBars) * W;
+  const valToY = (v) => PAD_Y + (1 - (Math.max(minV, Math.min(maxV, v)) - minV) / Math.max(1e-6, maxV - minV)) * innerH;
+  const xToBar = (x) => Math.max(0, Math.min(totalBars, Math.round(((x / W) * totalBars) * 4) / 4));
+  const yToVal = (y) => {
+    const ratio = 1 - Math.max(0, Math.min(1, (y - PAD_Y) / innerH));
+    const raw = minV + ratio * (maxV - minV);
+    return maxV > 50 ? Math.round(raw) : Number(raw.toFixed(2));
+  };
+
+  lane.points.sort((a, b) => a.bar - b.bar);
+  const pts = lane.points;
+
+  el.autoSvg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const svgParts = [];
+
+  // Subtle horizontal guide lines
+  svgParts.push(`<line x1="0" y1="${PAD_Y}" x2="${W}" y2="${PAD_Y}" stroke="#1f232b" stroke-width="1" />`);
+  svgParts.push(`<line x1="0" y1="${H / 2}" x2="${W}" y2="${H / 2}" stroke="#1f232b" stroke-dasharray="3 4" stroke-width="1" />`);
+  svgParts.push(`<line x1="0" y1="${H - PAD_Y}" x2="${W}" y2="${H - PAD_Y}" stroke="#1f232b" stroke-width="1" />`);
+
+  // Section boundary vertical lines
+  for (const sec of timeline) {
+    if (sec.startBar > 0) {
+      const sx = barToX(sec.startBar);
+      svgParts.push(`<line x1="${sx}" y1="0" x2="${sx}" y2="${H}" stroke="#262b36" stroke-width="1" />`);
+    }
+  }
+
+  // Curve polyline & area fill
+  if (pts.length > 0) {
+    const coords = [];
+    if (pts[0].bar > 0) coords.push([0, valToY(pts[0].value)]);
+    for (const p of pts) coords.push([barToX(p.bar), valToY(p.value)]);
+    if (pts[pts.length - 1].bar < totalBars) coords.push([W, valToY(pts[pts.length - 1].value)]);
+
+    const polyStr = coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+    const areaStr = `0,${H} ${polyStr} ${W},${H}`;
+    const strokeCol = enabled ? '#2dd4bf' : '#52525b';
+    const fillCol = enabled ? 'rgba(45, 212, 191, 0.14)' : 'rgba(82, 82, 91, 0.08)';
+    svgParts.push(`<polygon points="${areaStr}" fill="${fillCol}" />`);
+    svgParts.push(`<polyline points="${polyStr}" fill="none" stroke="${strokeCol}" stroke-width="2" />`);
+  }
+
+  // Playhead line placeholder
+  const phX = barToX(state.activeBar + Math.max(0, state.activeStep) / 16);
+  svgParts.push(`<line id="auto-playhead" x1="${phX}" y1="0" x2="${phX}" y2="${H}" stroke="#f59e0b" stroke-width="1.5" opacity="${player.playing ? 0.9 : 0.35}" />`);
+
+  // Min / Max axis hints
+  svgParts.push(`<text x="6" y="13" fill="#64748b" font-size="9" font-family="ui-monospace,monospace">${formatParamValue(maxV, unit)}</text>`);
+  svgParts.push(`<text x="6" y="${H - 4}" fill="#64748b" font-size="9" font-family="ui-monospace,monospace">${formatParamValue(minV, unit)}</text>`);
+
+  // Draggable control points
+  pts.forEach((p, idx) => {
+    const cx = barToX(p.bar);
+    const cy = valToY(p.value);
+    svgParts.push(
+      `<circle class="auto-point" data-pt-idx="${idx}" cx="${cx}" cy="${cy}" r="5.5" fill="${enabled ? '#2dd4bf' : '#71717a'}" stroke="#111215" stroke-width="1.5" />`
+    );
+  });
+
+  el.autoSvg.innerHTML = svgParts.join('');
+
+  // Bind point drag & double-click delete
+  const toSvgCoords = (evt) => {
+    const rect = el.autoSvg.getBoundingClientRect();
+    return {
+      x: ((evt.clientX - rect.left) / Math.max(1, rect.width)) * W,
+      y: ((evt.clientY - rect.top) / Math.max(1, rect.height)) * H
+    };
+  };
+
+  el.autoSvg.querySelectorAll('.auto-point').forEach((circle) => {
+    const idx = Number(circle.dataset.ptIdx);
+
+    circle.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      circle.setPointerCapture(e.pointerId);
+      circle.classList.add('dragging');
+      const pt = lane.points[idx];
+      const onMove = (me) => {
+        const { x, y } = toSvgCoords(me);
+        pt.bar = xToBar(x);
+        pt.value = yToVal(y);
+        el.autoReadout.textContent = `Bar ${pt.bar.toFixed(2)} · ${formatParamValue(pt.value, unit)}`;
+        markDirty();
+        drawAutomationSvg(lane);
+      };
+      const onUp = () => {
+        circle.classList.remove('dragging');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    });
+
+    circle.addEventListener('dblclick', (e) => {
+      e.stopPropagation();
+      if (lane.points.length <= 2) {
+        showBanner('自动化轨至少需保留 2 个控制点', 'info', 2500);
+        return;
+      }
+      lane.points.splice(idx, 1);
+      markDirty();
+      drawAutomationSvg(lane);
+    });
+  });
+
+  // Click empty SVG area to insert new control point
+  el.autoSvg.onclick = (e) => {
+    if (e.target.classList?.contains('auto-point')) return;
+    const { x, y } = toSvgCoords(e);
+    const newPt = { bar: xToBar(x), value: yToVal(y) };
+    lane.points.push(newPt);
+    lane.points.sort((a, b) => a.bar - b.bar);
+    el.autoReadout.textContent = `已添加控制点: Bar ${newPt.bar.toFixed(2)} · ${formatParamValue(newPt.value, unit)}`;
+    markDirty();
+    drawAutomationSvg(lane);
+  };
+}
+
+function updateAutoPlayhead(bar, step) {
+  if (!state.autoOpen || !state.song) return;
+  const ph = document.getElementById('auto-playhead');
+  if (!ph) return;
+  const totalBars = Math.max(1, computeTotalBars(state.song));
+  const x = ((bar + Math.max(0, step) / 16) / totalBars) * 1000;
+  ph.setAttribute('x1', x.toFixed(1));
+  ph.setAttribute('x2', x.toFixed(1));
+  ph.setAttribute('opacity', player.playing ? '0.9' : '0.35');
+}
+
 function renderTrackInspector() {
   const id = state.selectedTrack;
   const tr = state.song.tracks[id];
   if (!tr.synth) tr.synth = {};
-  el.activeTrackName.textContent = `${tr.label || id} — 合成器与效果参数`;
+  if (!tr.eq) tr.eq = { lowCut: id === 'kick' || id === 'bass' ? 24 : 120, low: 0, mid: 0, high: 0 };
+
+  el.activeTrackName.textContent = `${tr.label || id}`;
+  el.inspectorTabs.querySelectorAll('[data-insp]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.insp === state.inspectorTab);
+  });
 
   el.synthGrid.innerHTML = '';
+
+  if (state.inspectorTab === 'eq') {
+    renderTrackEqInspector(id, tr);
+    return;
+  }
+  if (state.inspectorTab === 'sidechain') {
+    renderTrackSidechainInspector(id, tr);
+    return;
+  }
 
   const synthDefs = SYNTH_DEFS[id] || [];
   for (const def of synthDefs) {
@@ -680,6 +1045,194 @@ function renderTrackInspector() {
     });
     el.synthGrid.appendChild(card);
   }
+}
+
+function renderTrackEqInspector(id, tr) {
+  const eq = tr.eq;
+  const split = document.createElement('div');
+  split.className = 'dsp-split';
+
+  const vizCard = document.createElement('div');
+  vizCard.className = 'dsp-viz-card';
+  vizCard.innerHTML = `
+    <div class="dsp-viz-head">
+      <span class="mono-muted">频率响应 (20Hz – 20kHz)</span>
+      <button class="btn btn-xs btn-ghost" id="btn-eq-reset">重置 EQ</button>
+    </div>
+    <svg class="dsp-viz-svg" id="eq-curve-svg" viewBox="0 0 300 110"></svg>
+  `;
+
+  const ctrlGrid = document.createElement('div');
+  ctrlGrid.className = 'dsp-controls-grid';
+
+  const eqDefs = [
+    { key: 'lowCut', label: '低切 Low Cut', min: 20, max: 600, step: 5, unit: 'Hz' },
+    { key: 'low', label: '低频 Low (120Hz)', min: -12, max: 12, step: 0.5, unit: 'dB' },
+    { key: 'mid', label: '中频 Mid (1.2kHz)', min: -12, max: 12, step: 0.5, unit: 'dB' },
+    { key: 'high', label: '高频 High (6.2kHz)', min: -12, max: 12, step: 0.5, unit: 'dB' }
+  ];
+
+  const drawEqSvg = () => {
+    const svg = vizCard.querySelector('#eq-curve-svg');
+    const W = 300;
+    const H = 110;
+    const midY = H / 2;
+    const pts = [];
+    const lc = eq.lowCut ?? 24;
+    const low = eq.low ?? 0;
+    const mid = eq.mid ?? 0;
+    const high = eq.high ?? 0;
+
+    for (let i = 0; i <= 60; i++) {
+      const norm = i / 60;
+      const freq = 20 * Math.pow(1000, norm); // 20Hz..20kHz log scale
+      let db = 0;
+      if (freq < lc * 1.4) {
+        const ratio = freq / Math.max(20, lc);
+        db += -24 * Math.max(0, Math.log2(1 / Math.max(0.05, ratio)));
+      }
+      // Smooth shelf & bell approximations for crisp visual feedback
+      db += low / (1 + Math.pow(freq / 140, 2));
+      db += mid * Math.exp(-Math.pow(Math.log2(freq / 1250) / 0.85, 2));
+      db += high / (1 + Math.pow(5200 / freq, 2));
+
+      const clampedDb = Math.max(-18, Math.min(15, db));
+      const y = midY - (clampedDb / 16) * (H * 0.42);
+      pts.push(`${(norm * W).toFixed(1)},${y.toFixed(1)}`);
+    }
+
+    const line = pts.join(' ');
+    svg.innerHTML = `
+      <line x1="0" y1="${midY}" x2="${W}" y2="${midY}" stroke="#2c303a" stroke-dasharray="3 3" />
+      <text x="4" y="104" fill="#64748b" font-size="8" font-family="ui-monospace,monospace">20Hz</text>
+      <text x="90" y="104" fill="#64748b" font-size="8" font-family="ui-monospace,monospace">200Hz</text>
+      <text x="172" y="104" fill="#64748b" font-size="8" font-family="ui-monospace,monospace">1.2k</text>
+      <text x="258" y="104" fill="#64748b" font-size="8" font-family="ui-monospace,monospace">20kHz</text>
+      <polygon points="0,${midY} ${line} ${W},${midY}" fill="rgba(45, 212, 191, 0.14)" />
+      <polyline points="${line}" fill="none" stroke="#2dd4bf" stroke-width="2" />
+    `;
+  };
+
+  for (const def of eqDefs) {
+    const val = eq[def.key] ?? 0;
+    const card = buildParamCard(def.label, val, def, 'accent-teal', (nv) => {
+      eq[def.key] = nv;
+      markDirty();
+      drawEqSvg();
+    });
+    ctrlGrid.appendChild(card);
+  }
+
+  vizCard.querySelector('#btn-eq-reset').addEventListener('click', () => {
+    tr.eq = { lowCut: id === 'kick' || id === 'bass' ? 24 : 120, low: 0, mid: 0, high: 0 };
+    markDirty();
+    renderTrackInspector();
+  });
+
+  split.append(vizCard, ctrlGrid);
+  el.synthGrid.appendChild(split);
+  drawEqSvg();
+}
+
+function renderTrackSidechainInspector(id, tr) {
+  if (id === 'kick' || id === 'drums') {
+    const note = document.createElement('div');
+    note.className = 'tag-muted';
+    note.style.gridColumn = '1 / -1';
+    note.textContent = 'Kick 是侧链触发源（Drums 不受侧链抽吸）。请选中 Rolling Bass / Melodic Arp / Dark Pad / Cyber Lead 调节侧链包络曲线。';
+    el.synthGrid.appendChild(note);
+    return;
+  }
+
+  const split = document.createElement('div');
+  split.className = 'dsp-split';
+
+  const vizCard = document.createElement('div');
+  vizCard.className = 'dsp-viz-card';
+  vizCard.innerHTML = `
+    <div class="dsp-viz-head">
+      <span class="mono-muted">1-Beat 侧链抽吸包络 (Kick 触发)</span>
+      <span class="mono-val" id="sc-curve-badge" style="color:var(--amber);font-size:11px"></span>
+    </div>
+    <svg class="dsp-viz-svg" id="sc-curve-svg" viewBox="0 0 300 110"></svg>
+  `;
+
+  const ctrlGrid = document.createElement('div');
+  ctrlGrid.className = 'dsp-controls-grid';
+
+  const drawScSvg = () => {
+    const amt = tr.sidechain ?? 0;
+    const curve = tr.sidechainCurve || 'tight';
+    vizCard.querySelector('#sc-curve-badge').textContent = `${curve.toUpperCase()} · ${Math.round(amt * 100)}%`;
+    const svg = vizCard.querySelector('#sc-curve-svg');
+    const W = 300;
+    const H = 110;
+    const topY = 14;
+    const botY = 96;
+    const gainToY = (g) => botY - Math.max(0, Math.min(1, g)) * (botY - topY);
+
+    let pts;
+    if (amt <= 0.01) {
+      pts = [[0, 1], [1, 1]];
+    } else if (curve === 'pump') {
+      const fl = Math.max(0.04, 1 - amt * 0.92);
+      pts = [[0, 1], [0.02, fl], [0.24, fl], [0.46, fl + (1 - fl) * 0.42], [0.72, 1], [1, 1]];
+    } else if (curve === 'offbeat') {
+      const fl = Math.max(0.05, 1 - amt * 0.88);
+      pts = [[0, 1], [0.02, fl], [0.35, fl], [0.46, fl + (1 - fl) * 0.55], [0.58, 1], [1, 1]];
+    } else if (curve === 'gentle') {
+      const fl = Math.max(0.18, 1 - amt * 0.62);
+      pts = [[0, 1], [0.04, fl], [0.24, fl + (1 - fl) * 0.55], [0.52, 1], [1, 1]];
+    } else {
+      const fl = Math.max(0.06, 1 - amt * 0.86);
+      pts = [[0, 1], [0.02, fl], [0.16, fl + (1 - fl) * 0.52], [0.38, 1], [1, 1]];
+    }
+
+    const line = pts.map(([x, g]) => `${(x * W).toFixed(1)},${gainToY(g).toFixed(1)}`).join(' ');
+    svg.innerHTML = `
+      <line x1="0" y1="${topY}" x2="${W}" y2="${topY}" stroke="#262b36" stroke-dasharray="3 3" />
+      <line x1="${W * 0.5}" y1="0" x2="${W * 0.5}" y2="${H}" stroke="#262b36" stroke-dasharray="2 4" />
+      <polygon points="0,${botY} ${line} ${W},${botY}" fill="rgba(245, 158, 11, 0.16)" />
+      <polyline points="${line}" fill="none" stroke="#f59e0b" stroke-width="2.2" />
+      <text x="4" y="106" fill="#64748b" font-size="8" font-family="ui-monospace,monospace">Beat 0 (Kick)</text>
+      <text x="132" y="106" fill="#64748b" font-size="8" font-family="ui-monospace,monospace">1/8</text>
+      <text x="266" y="106" fill="#64748b" font-size="8" font-family="ui-monospace,monospace">Beat 1</text>
+    `;
+  };
+
+  // Preset buttons
+  const presetRow = document.createElement('div');
+  presetRow.className = 'curve-preset-row';
+  for (const pr of SIDECHAIN_PRESETS) {
+    const b = document.createElement('button');
+    b.className = `btn btn-xs btn-ghost${(tr.sidechainCurve || 'tight') === pr.id ? ' active' : ''}`;
+    b.textContent = pr.label;
+    b.addEventListener('click', () => {
+      tr.sidechainCurve = pr.id;
+      markDirty();
+      renderTrackInspector();
+    });
+    presetRow.appendChild(b);
+  }
+  ctrlGrid.appendChild(presetRow);
+
+  // Depth slider
+  const depthCard = buildParamCard(
+    '侧链深度 Depth',
+    tr.sidechain ?? 0.6,
+    { min: 0, max: 1, step: 0.02, unit: '%' },
+    'accent-amber',
+    (nv) => {
+      tr.sidechain = nv;
+      markDirty();
+      drawScSvg();
+    }
+  );
+  ctrlGrid.appendChild(depthCard);
+
+  split.append(vizCard, ctrlGrid);
+  el.synthGrid.appendChild(split);
+  drawScSvg();
 }
 
 function buildParamCard(label, initialVal, def, accentClass, onChange) {
@@ -1080,6 +1633,8 @@ function renderDrumsPattern(pat) {
 
 function renderMelodicPattern(trackId, pat) {
   const isTwoBar = pat.length === 32;
+  const offset = isTwoBar ? state.patternBarPage * 16 : 0;
+
   if (isTwoBar) {
     const barTabs = document.createElement('div');
     barTabs.className = 'seg-tabs';
@@ -1098,61 +1653,254 @@ function renderMelodicPattern(trackId, pat) {
 
   const hint = document.createElement('span');
   hint.className = 'tag-muted';
-  hint.textContent = '点音名开关音符 · ▲/▼ 升降半音';
+  hint.textContent = '点空白放音符并试听 · 点音符删除 · Shift+点音符切时值 · 底部拖力度';
   el.patternSubbar.appendChild(hint);
 
-  const defaultNote = trackId === 'bass' ? 'F1' : trackId === 'lead' ? 'C5' : 'F3';
-  const offset = isTwoBar ? state.patternBarPage * 16 : 0;
-  const grid = document.createElement('div');
-  grid.className = 'melodic-grid';
+  const wrap = document.createElement('div');
+  wrap.className = 'pr-wrap';
 
-  for (let s = 0; s < 16; s++) {
-    const idx = offset + s;
-    const raw = pat[idx];
-    const active = Boolean(raw);
-    const noteStr = active ? (typeof raw === 'string' ? raw : raw.note) : '—';
+  // Piano Roll Toolbar: Scale Lock + Fold + Note Length + Transpose
+  const toolbar = document.createElement('div');
+  toolbar.className = 'pr-toolbar';
 
-    const cell = document.createElement('div');
-    cell.className = `melodic-cell${s % 4 === 0 ? ' beat-start' : ''}${active ? ' active' : ''}`;
-    cell.dataset.step = String(s);
+  const leftTools = document.createElement('div');
+  leftTools.className = 'pr-tool-group';
 
-    const stepIdx = document.createElement('span');
-    stepIdx.className = 'cell-step-idx';
-    stepIdx.textContent = String(s + 1).padStart(2, '0');
+  const lockLbl = document.createElement('span');
+  lockLbl.className = 'mono-muted';
+  lockLbl.textContent = '调式锁:';
 
-    const toggle = document.createElement('button');
-    toggle.className = 'cell-toggle';
-    toggle.textContent = noteStr;
-    toggle.addEventListener('click', () => {
-      if (pat[idx]) {
-        pat[idx] = null;
-      } else {
-        pat[idx] = { note: defaultNote, vel: 0.85, len: trackId === 'lead' ? 1.8 : 0.85 };
+  const rootSel = document.createElement('select');
+  rootSel.className = 'select-input select-xs';
+  ROOT_NAMES.forEach((rn, idx) => {
+    const opt = document.createElement('option');
+    opt.value = String(idx);
+    opt.textContent = rn;
+    rootSel.appendChild(opt);
+  });
+  rootSel.value = String(state.scaleRootPc);
+  rootSel.addEventListener('change', () => {
+    state.scaleRootPc = Number(rootSel.value);
+    renderPatternEditor();
+  });
+
+  const scaleSel = document.createElement('select');
+  scaleSel.className = 'select-input select-xs';
+  for (const [k, label] of Object.entries(SCALE_LABELS)) {
+    const opt = document.createElement('option');
+    opt.value = k;
+    opt.textContent = label;
+    scaleSel.appendChild(opt);
+  }
+  scaleSel.value = state.scaleName;
+  scaleSel.addEventListener('change', () => {
+    state.scaleName = scaleSel.value;
+    renderPatternEditor();
+  });
+
+  const foldBtn = document.createElement('button');
+  foldBtn.className = `btn btn-xs btn-ghost${state.foldScale ? ' active' : ''}`;
+  foldBtn.textContent = state.foldScale ? '仅调内音: 开' : '仅调内音: 关';
+  foldBtn.addEventListener('click', () => {
+    state.foldScale = !state.foldScale;
+    renderPatternEditor();
+  });
+
+  leftTools.append(lockLbl, rootSel, scaleSel, foldBtn);
+
+  const rightTools = document.createElement('div');
+  rightTools.className = 'pr-tool-group';
+
+  const lenLbl = document.createElement('span');
+  lenLbl.className = 'mono-muted';
+  lenLbl.textContent = '时值:';
+  const lenSel = document.createElement('select');
+  lenSel.className = 'select-input select-xs';
+  for (const [val, txt] of [['0.85', '1/16'], ['1.8', '1/8'], ['3.5', '1/4']]) {
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = txt;
+    lenSel.appendChild(opt);
+  }
+  lenSel.value = String(state.defaultNoteLen);
+  lenSel.addEventListener('change', () => {
+    state.defaultNoteLen = Number(lenSel.value);
+  });
+
+  const transLbl = document.createElement('span');
+  transLbl.className = 'mono-muted';
+  transLbl.textContent = '移调:';
+  rightTools.append(lenLbl, lenSel, transLbl);
+
+  for (const [delta, txt] of [[-12, '-8度'], [-1, '-1'], [1, '+1'], [12, '+8度']]) {
+    const tb = document.createElement('button');
+    tb.className = 'btn btn-xs btn-ghost';
+    tb.textContent = txt;
+    tb.addEventListener('click', () => {
+      for (let i = 0; i < pat.length; i++) {
+        if (!pat[i]) continue;
+        const nStr = typeof pat[i] === 'string' ? pat[i] : pat[i].note;
+        const m = noteToMidi(nStr);
+        if (m === null) continue;
+        const nextN = midiToNote(Math.max(24, Math.min(96, m + delta)));
+        if (typeof pat[i] === 'string') pat[i] = { note: nextN, vel: 0.85, len: 0.85 };
+        else pat[i].note = nextN;
       }
       markDirty();
       renderPatternEditor();
     });
-
-    const pitchRow = document.createElement('div');
-    pitchRow.className = 'cell-pitch-btns';
-
-    const upBtn = document.createElement('button');
-    upBtn.className = 'pitch-btn';
-    upBtn.textContent = '▲';
-    upBtn.disabled = !active;
-    upBtn.addEventListener('click', () => shiftStepPitch(pat, idx, +1));
-
-    const dnBtn = document.createElement('button');
-    dnBtn.className = 'pitch-btn';
-    dnBtn.textContent = '▼';
-    dnBtn.disabled = !active;
-    dnBtn.addEventListener('click', () => shiftStepPitch(pat, idx, -1));
-
-    pitchRow.append(upBtn, dnBtn);
-    cell.append(stepIdx, toggle, pitchRow);
-    grid.appendChild(cell);
+    rightTools.appendChild(tb);
   }
-  el.patternEditor.appendChild(grid);
+
+  toolbar.append(leftTools, rightTools);
+  wrap.appendChild(toolbar);
+
+  // Determine vertical pitch range covering both track defaults and existing notes
+  const defaultRanges = {
+    bass: [24, 48],  // C1..C3
+    arp: [48, 72],   // C3..C5
+    lead: [60, 84]   // C4..C6
+  };
+  let [minMidi, maxMidi] = defaultRanges[trackId] || [48, 72];
+  const existingMidis = new Set();
+  for (let s = 0; s < 16; s++) {
+    const c = pat[offset + s];
+    if (!c) continue;
+    const m = noteToMidi(typeof c === 'string' ? c : c.note);
+    if (m !== null) {
+      existingMidis.add(m);
+      if (m < minMidi) minMidi = m;
+      if (m > maxMidi) maxMidi = m;
+    }
+  }
+
+  const rowsMidi = [];
+  for (let m = maxMidi; m >= minMidi; m--) {
+    const inSc = isMidiInScale(m, state.scaleRootPc, state.scaleName);
+    if (!state.foldScale || inSc || existingMidis.has(m)) {
+      rowsMidi.push(m);
+    }
+  }
+
+  const grid = document.createElement('div');
+  grid.className = 'pr-grid';
+  const blackPcs = new Set([1, 3, 6, 8, 10]);
+
+  for (const midi of rowsMidi) {
+    const noteName = midiToNote(midi);
+    const inSc = isMidiInScale(midi, state.scaleRootPc, state.scaleName);
+    const isRoot = (midi % 12) === (state.scaleRootPc % 12);
+
+    const row = document.createElement('div');
+    row.className = `pr-row${!inSc ? ' out-of-scale' : ''}${isRoot ? ' root-row' : ''}`;
+
+    const keyBtn = document.createElement('button');
+    keyBtn.className = `pr-key${blackPcs.has(midi % 12) ? ' black-key' : ''}${inSc ? ' in-scale' : ''}${isRoot ? ' root-key' : ''}`;
+    keyBtn.innerHTML = `<span>${isRoot ? '◆' : ''}</span><span>${noteName}</span>`;
+    keyBtn.title = `点击试听 ${noteName}`;
+    keyBtn.addEventListener('click', () => player.previewNote(trackId, noteName, 0.85));
+    row.appendChild(keyBtn);
+
+    for (let s = 0; s < 16; s++) {
+      const idx = offset + s;
+      const cellData = pat[idx];
+      const cellMidi = cellData ? noteToMidi(typeof cellData === 'string' ? cellData : cellData.note) : null;
+
+      const cell = document.createElement('div');
+      cell.className = `pr-cell${s % 4 === 0 ? ' beat-start' : ''}`;
+      cell.dataset.step = String(s);
+
+      if (cellMidi === midi) {
+        const lenSteps = typeof cellData === 'object' && cellData.len ? cellData.len : 0.85;
+        const spanCols = Math.max(1, Math.min(16 - s, Math.round(lenSteps)));
+        const noteEl = document.createElement('div');
+        noteEl.className = 'pr-note';
+        noteEl.style.setProperty('--note-color', TRACK_COLORS[trackId] || '#f59e0b');
+        noteEl.style.width = `calc(${spanCols * 100}% - 2px)`;
+        noteEl.textContent = noteName;
+        noteEl.title = `${noteName} · 时值 ${lenSteps} 步 · 单击删除 / Shift+单击切换时值`;
+        noteEl.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (e.shiftKey) {
+            const nextLen = lenSteps < 1.2 ? 1.8 : lenSteps < 2.5 ? 3.5 : 0.85;
+            if (typeof pat[idx] === 'string') pat[idx] = { note: noteName, vel: 0.85, len: nextLen };
+            else pat[idx].len = nextLen;
+          } else {
+            pat[idx] = null;
+          }
+          markDirty();
+          renderPatternEditor();
+        });
+        cell.appendChild(noteEl);
+      } else {
+        cell.addEventListener('click', () => {
+          pat[idx] = {
+            note: noteName,
+            vel: typeof cellData === 'object' && cellData?.vel ? cellData.vel : 0.86,
+            len: state.defaultNoteLen
+          };
+          player.previewNote(trackId, noteName, 0.85);
+          markDirty();
+          renderPatternEditor();
+        });
+      }
+
+      row.appendChild(cell);
+    }
+
+    grid.appendChild(row);
+  }
+  wrap.appendChild(grid);
+
+  // Velocity Lane (aligned 1:1 under steps 1..16)
+  const velLane = document.createElement('div');
+  velLane.className = 'vel-lane';
+  const vLbl = document.createElement('span');
+  vLbl.className = 'vel-label';
+  vLbl.textContent = 'VEL';
+  velLane.appendChild(vLbl);
+
+  for (let s = 0; s < 16; s++) {
+    const idx = offset + s;
+    const raw = pat[idx];
+    const col = document.createElement('div');
+    col.className = `vel-col${s % 4 === 0 ? ' beat-start' : ''}${raw ? '' : ' empty'}`;
+    const vel = raw ? (typeof raw === 'object' && raw.vel !== undefined ? raw.vel : 0.85) : 0;
+    const bar = document.createElement('div');
+    bar.className = 'vel-bar';
+    bar.style.height = `${Math.round(vel * 100)}%`;
+    col.title = raw ? `Step ${s + 1} 力度 ${Math.round(vel * 100)}%（点击/上下拖动调节）` : '';
+
+    if (raw) {
+      const updateVel = (evt) => {
+        const rect = col.getBoundingClientRect();
+        const ratio = 1 - Math.max(0, Math.min(1, (evt.clientY - rect.top) / Math.max(1, rect.height)));
+        const nextVel = Number(Math.max(0.2, Math.min(1.0, ratio)).toFixed(2));
+        if (typeof pat[idx] === 'string') pat[idx] = { note: pat[idx], vel: nextVel, len: 0.85 };
+        else pat[idx].vel = nextVel;
+        bar.style.height = `${Math.round(nextVel * 100)}%`;
+        markDirty();
+      };
+      col.addEventListener('pointerdown', (e) => {
+        col.setPointerCapture(e.pointerId);
+        updateVel(e);
+        const onMove = (me) => updateVel(me);
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      });
+    }
+
+    col.appendChild(bar);
+    velLane.appendChild(col);
+  }
+  wrap.appendChild(velLane);
+
+  el.patternEditor.appendChild(wrap);
+  if (state.activeStep >= 0) updateStepPlayhead(state.activeStep);
 }
 
 function shiftStepPitch(pat, idx, delta) {
@@ -1381,11 +2129,104 @@ el.btnCloseModal.addEventListener('click', () => {
   el.compileModal.classList.add('hidden');
 });
 
+el.btnUndo.addEventListener('click', performUndo);
+el.btnRedo.addEventListener('click', performRedo);
+
+el.abTabs.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-ab]');
+  if (!btn) return;
+  switchAbSlot(btn.dataset.ab);
+});
+
+el.btnAbCopy.addEventListener('click', () => {
+  if (!state.song) return;
+  commitHistoryNow();
+  const target = state.abSlot === 'A' ? 'B' : 'A';
+  state.abSnapshots[target] = JSON.stringify(state.song);
+  showBanner(`已将快照 ${state.abSlot} 复制到快照 ${target}`, 'info', 2400);
+});
+
 el.btnToggleMatrix.addEventListener('click', () => {
   state.matrixOpen = !state.matrixOpen;
   el.btnToggleMatrix.textContent = `多轨编排: ${state.matrixOpen ? '开' : '关'}`;
   el.btnToggleMatrix.classList.toggle('active', state.matrixOpen);
   renderArrangementMatrix();
+});
+
+el.btnToggleAuto.addEventListener('click', () => {
+  state.autoOpen = !state.autoOpen;
+  el.btnToggleAuto.textContent = `自动化曲线: ${state.autoOpen ? '开' : '关'}`;
+  el.btnToggleAuto.classList.toggle('active', state.autoOpen);
+  renderAutomationPanel();
+});
+
+el.autoLaneSelect.addEventListener('change', () => {
+  state.selectedAutoId = el.autoLaneSelect.value;
+  renderAutomationPanel();
+});
+
+el.btnAutoToggleEnable.addEventListener('click', () => {
+  const lane = getSelectedAutoLane();
+  if (!lane) return;
+  lane.enabled = lane.enabled === false;
+  markDirty();
+  renderAutomationPanel();
+});
+
+el.btnAutoAdd.addEventListener('click', () => {
+  if (!state.song) return;
+  if (!Array.isArray(state.song.automation)) state.song.automation = [];
+  const trId = state.selectedTrack;
+  const paramChoice = prompt(
+    `为 ${state.song.tracks[trId]?.label || trId} 新增自动化参数 (cutoff / resonance / reverb / delay / gain):`,
+    trId === 'kick' || trId === 'drums' ? 'reverb' : 'cutoff'
+  );
+  if (!paramChoice) return;
+  const param = paramChoice.trim().toLowerCase();
+  const meta = AUTO_PARAM_META[param];
+  if (!meta) {
+    showBanner(`不支持的参数 "${param}"，请填 cutoff / resonance / reverb / delay / gain`, 'error', 4000);
+    return;
+  }
+  const totalBars = Math.max(4, computeTotalBars(state.song));
+  const curVal = param === 'cutoff' || param === 'resonance'
+    ? (state.song.tracks[trId]?.synth?.[param] ?? (meta.min + meta.max) * 0.4)
+    : (state.song.tracks[trId]?.[param] ?? 0.5);
+  const clamped = Math.max(meta.min, Math.min(meta.max, curVal));
+  const newLane = {
+    id: `${trId}-${param}-${Date.now().toString(36)}`,
+    track: trId,
+    param,
+    min: meta.min,
+    max: meta.max,
+    enabled: true,
+    points: [
+      { bar: 0, value: clamped },
+      { bar: totalBars, value: clamped }
+    ]
+  };
+  state.song.automation.push(newLane);
+  state.selectedAutoId = newLane.id;
+  markDirty();
+  renderAutomationPanel();
+  showBanner(`已新增自动化轨: ${trId}.${param}`, 'info');
+});
+
+el.btnAutoDel.addEventListener('click', () => {
+  if (!Array.isArray(state.song?.automation)) return;
+  const idx = state.song.automation.findIndex((l) => l.id === state.selectedAutoId);
+  if (idx < 0) return;
+  state.song.automation.splice(idx, 1);
+  state.selectedAutoId = state.song.automation[0]?.id || null;
+  markDirty();
+  renderAutomationPanel();
+});
+
+el.inspectorTabs.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-insp]');
+  if (!btn) return;
+  state.inspectorTab = btn.dataset.insp;
+  renderTrackInspector();
 });
 
 el.seqModeTabs.addEventListener('click', (e) => {
@@ -1439,13 +2280,19 @@ el.btnApplyJson.addEventListener('click', () => {
   showBanner('已应用 JSON 配置到当前会话（按 ⌘S 或点击「保存配置」落盘）', 'info');
 });
 
-// Keyboard shortcuts: Space to Play/Stop, Cmd/Ctrl+S to Save
+// Keyboard shortcuts: Space to Play/Stop, Cmd/Ctrl+S to Save, Cmd/Ctrl+Z Undo/Redo
 window.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName;
   const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
     saveSong();
+    return;
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !inInput) {
+    e.preventDefault();
+    if (e.shiftKey) performRedo();
+    else performUndo();
     return;
   }
   if (e.code === 'Space' && !inInput) {

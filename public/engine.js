@@ -3,7 +3,7 @@
 // real-time playback (AudioContext) and 48kHz offline WAV compilation (OfflineAudioContext)
 // sound identical and render a full track in ~1-2 seconds.
 
-import { noteToFreq, computeTotalBars, TRACK_IDS } from '/lib/schema.mjs';
+import { noteToFreq, computeTotalBars, TRACK_IDS, evaluateAutomation } from '/lib/schema.mjs';
 import { encodeWavFromChannels, analyzeAudioStats } from '/lib/wav.mjs';
 
 const EPS = 0.0001;
@@ -589,11 +589,34 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
   fxBus.connect(masterSum);
   fxBus.connect(reverbInput);
 
-  // Per-Track Channel Strips
+  // Per-Track Channel Strips with 3-Band Parametric EQ + Low Cut
   const channels = {};
   for (const id of TRACK_IDS) {
     const tr = song.tracks[id] || {};
+    const eq = tr.eq || {};
     const input = ctx.createGain();
+
+    const eqHp = ctx.createBiquadFilter();
+    eqHp.type = 'highpass';
+    eqHp.frequency.value = clamp(eq.lowCut ?? (id === 'kick' || id === 'bass' ? 24 : 120), 20, 1200);
+    eqHp.Q.value = 0.72;
+
+    const eqLow = ctx.createBiquadFilter();
+    eqLow.type = 'lowshelf';
+    eqLow.frequency.value = 120;
+    eqLow.gain.value = clamp(eq.low ?? 0, -12, 12);
+
+    const eqMid = ctx.createBiquadFilter();
+    eqMid.type = 'peaking';
+    eqMid.frequency.value = 1250;
+    eqMid.Q.value = 1.05;
+    eqMid.gain.value = clamp(eq.mid ?? 0, -12, 12);
+
+    const eqHigh = ctx.createBiquadFilter();
+    eqHigh.type = 'highshelf';
+    eqHigh.frequency.value = 6200;
+    eqHigh.gain.value = clamp(eq.high ?? 0, -12, 12);
+
     const sidechainGain = ctx.createGain();
     sidechainGain.gain.value = 1.0;
 
@@ -609,7 +632,11 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
     const delaySend = ctx.createGain();
     delaySend.gain.value = clamp(tr.delay ?? 0, 0, 1.2);
 
-    input.connect(sidechainGain);
+    input.connect(eqHp);
+    eqHp.connect(eqLow);
+    eqLow.connect(eqMid);
+    eqMid.connect(eqHigh);
+    eqHigh.connect(sidechainGain);
     sidechainGain.connect(fader);
     fader.connect(panner);
     panner.connect(masterSum);
@@ -618,7 +645,7 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
     fader.connect(delaySend);
     delaySend.connect(delayInput);
 
-    channels[id] = { input, sidechainGain, fader, panner, reverbSend, delaySend };
+    channels[id] = { input, eqHp, eqLow, eqMid, eqHigh, sidechainGain, fader, panner, reverbSend, delaySend };
   }
 
   // Persistent Instrument Voices (allocated ONCE per graph!)
@@ -661,8 +688,13 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
       const anySolo = TRACK_IDS.some((id) => Boolean(currentSong.tracks[id]?.solo));
       for (const id of TRACK_IDS) {
         const tr = currentSong.tracks[id] || {};
+        const eq = tr.eq || {};
         const ch = channels[id];
         const audible = !tr.muted && (!anySolo || Boolean(tr.solo));
+        ch.eqHp.frequency.setTargetAtTime(clamp(eq.lowCut ?? (id === 'kick' || id === 'bass' ? 24 : 120), 20, 1200), t, tc);
+        ch.eqLow.gain.setTargetAtTime(clamp(eq.low ?? 0, -12, 12), t, tc);
+        ch.eqMid.gain.setTargetAtTime(clamp(eq.mid ?? 0, -12, 12), t, tc);
+        ch.eqHigh.gain.setTargetAtTime(clamp(eq.high ?? 0, -12, 12), t, tc);
         ch.fader.gain.setTargetAtTime(audible ? clamp(tr.gain ?? 0.8, 0, 1.5) : 0, t, tc);
         ch.panner.pan.setTargetAtTime(clamp(tr.pan ?? 0, -1, 1), t, tc);
         ch.reverbSend.gain.setTargetAtTime(audible ? clamp(tr.reverb ?? 0, 0, 1.2) : 0, t, tc);
@@ -713,13 +745,32 @@ function triggerSidechain(graph, song, time, beatSec) {
     const tr = song.tracks[id];
     const amount = clamp(tr?.sidechain ?? 0, 0, 1);
     if (amount <= 0.01) continue;
+    const curve = tr?.sidechainCurve || 'tight';
     const g = graph.channels[id].sidechainGain.gain;
-    const floor = Math.max(0.06, 1 - amount * 0.86);
-    const releaseSec = clamp(beatSec * 0.44, 0.08, 0.36);
+
     g.cancelScheduledValues(time);
     g.setValueAtTime(1.0, time);
-    g.linearRampToValueAtTime(floor, time + 0.007);
-    g.exponentialRampToValueAtTime(1.0, time + releaseSec);
+
+    if (curve === 'pump') {
+      const floor = Math.max(0.04, 1 - amount * 0.92);
+      g.linearRampToValueAtTime(floor, time + 0.008);
+      g.setValueAtTime(floor, time + beatSec * 0.22);
+      g.exponentialRampToValueAtTime(1.0, time + clamp(beatSec * 0.72, 0.14, 0.52));
+    } else if (curve === 'offbeat') {
+      const floor = Math.max(0.05, 1 - amount * 0.88);
+      g.linearRampToValueAtTime(floor, time + 0.006);
+      g.setValueAtTime(floor, time + beatSec * 0.34);
+      g.exponentialRampToValueAtTime(1.0, time + clamp(beatSec * 0.56, 0.12, 0.42));
+    } else if (curve === 'gentle') {
+      const floor = Math.max(0.18, 1 - amount * 0.62);
+      g.linearRampToValueAtTime(floor, time + 0.014);
+      g.exponentialRampToValueAtTime(1.0, time + clamp(beatSec * 0.5, 0.1, 0.4));
+    } else {
+      // 'tight' (default Melodic Techno punch)
+      const floor = Math.max(0.06, 1 - amount * 0.86);
+      g.linearRampToValueAtTime(floor, time + 0.006);
+      g.exponentialRampToValueAtTime(1.0, time + clamp(beatSec * 0.38, 0.08, 0.32));
+    }
   }
 }
 
@@ -829,13 +880,16 @@ function triggerDrum(graph, song, lane, time, vel = 0.8) {
   }
 }
 
-function triggerBass(graph, song, time, freq, vel, durSec, filterMult = 1.0) {
+function triggerBass(graph, song, time, freq, vel, durSec, filterMult = 1.0, overrides = null) {
   const v = graph.voices.bass;
   const p = song.tracks.bass.synth || {};
 
-  const baseCutoff = clamp((p.cutoff ?? 235) * filterMult, 60, 7500);
+  const baseCutoff = clamp(
+    overrides?.cutoff != null ? overrides.cutoff : (p.cutoff ?? 235) * filterMult,
+    60, 7500
+  );
   const envAmt = clamp(p.envAmount ?? 1220, 0, 6000);
-  const res = clamp(p.resonance ?? 4.2, 0.5, 16);
+  const res = clamp(overrides?.resonance != null ? overrides.resonance : (p.resonance ?? 4.2), 0.5, 16);
   const fDecay = clamp(p.decay ?? 0.14, 0.03, 0.6);
   const detune = clamp(p.detune ?? 9, 0, 35);
   const subMix = clamp(p.subMix ?? 0.62, 0, 1);
@@ -874,15 +928,18 @@ function triggerBass(graph, song, time, freq, vel, durSec, filterMult = 1.0) {
   v.amp.gain.exponentialRampToValueAtTime(EPS, time + rel + 0.035);
 }
 
-function triggerArp(graph, song, time, freq, vel, durSec, filterMult = 1.0) {
+function triggerArp(graph, song, time, freq, vel, durSec, filterMult = 1.0, overrides = null) {
   const pool = graph.voices.arp;
   const v = pool.voices[pool.cursor % pool.voices.length];
   pool.cursor += 1;
 
   const p = song.tracks.arp.synth || {};
-  const baseCutoff = clamp((p.cutoff ?? 760) * filterMult, 120, 11000);
+  const baseCutoff = clamp(
+    overrides?.cutoff != null ? overrides.cutoff : (p.cutoff ?? 760) * filterMult,
+    120, 11000
+  );
   const envAmt = clamp(p.envAmount ?? 2950, 0, 9000);
-  const res = clamp(p.resonance ?? 3.8, 0.5, 16);
+  const res = clamp(overrides?.resonance != null ? overrides.resonance : (p.resonance ?? 3.8), 0.5, 16);
   const fDecay = clamp(p.decay ?? 0.22, 0.04, 0.9);
   const detune = clamp(p.detune ?? 13, 0, 40);
   const shimmer = clamp(p.shimmer ?? 0.24, 0, 0.8);
@@ -907,12 +964,15 @@ function triggerArp(graph, song, time, freq, vel, durSec, filterMult = 1.0) {
   v.amp.gain.exponentialRampToValueAtTime(EPS, time + rel + 0.11);
 }
 
-function triggerPadChord(graph, song, time, freqs, vel, durSec, filterMult = 1.0) {
+function triggerPadChord(graph, song, time, freqs, vel, durSec, filterMult = 1.0, overrides = null) {
   const pool = graph.voices.pad;
   const p = song.tracks.pad.synth || {};
 
-  const cutoff = clamp((p.cutoff ?? 980) * filterMult, 180, 9000);
-  const res = clamp(p.resonance ?? 1.7, 0.5, 10);
+  const cutoff = clamp(
+    overrides?.cutoff != null ? overrides.cutoff : (p.cutoff ?? 980) * filterMult,
+    180, 9000
+  );
+  const res = clamp(overrides?.resonance != null ? overrides.resonance : (p.resonance ?? 1.7), 0.5, 10);
   const detune = clamp(p.detune ?? 16, 0, 40);
   const attack = clamp(p.attack ?? 0.78, 0.05, 3.0);
   const release = clamp(p.release ?? 1.4, 0.15, 3.2);
@@ -941,13 +1001,16 @@ function triggerPadChord(graph, song, time, freqs, vel, durSec, filterMult = 1.0
   }
 }
 
-function triggerLead(graph, song, time, freq, vel, durSec, filterMult = 1.0) {
+function triggerLead(graph, song, time, freq, vel, durSec, filterMult = 1.0, overrides = null) {
   const v = graph.voices.lead;
   const p = song.tracks.lead.synth || {};
 
-  const baseCutoff = clamp((p.cutoff ?? 2250) * filterMult, 240, 12000);
+  const baseCutoff = clamp(
+    overrides?.cutoff != null ? overrides.cutoff : (p.cutoff ?? 2250) * filterMult,
+    240, 12000
+  );
   const envAmt = clamp(p.envAmount ?? 2500, 0, 8000);
-  const res = clamp(p.resonance ?? 2.9, 0.5, 14);
+  const res = clamp(overrides?.resonance != null ? overrides.resonance : (p.resonance ?? 2.9), 0.5, 14);
   const detune = clamp(p.detune ?? 12, 0, 35);
   const attack = clamp(p.attack ?? 0.02, 0.003, 0.25);
   const release = clamp(p.release ?? 0.34, 0.05, 1.5);
@@ -1051,9 +1114,37 @@ function findSectionForBar(timeline, bar) {
   return timeline[timeline.length - 1] || null;
 }
 
+function applyChannelAutomation(graph, song, exactBar, time) {
+  if (!Array.isArray(song.automation) || song.automation.length === 0) return;
+  const anySolo = TRACK_IDS.some((id) => Boolean(song.tracks[id]?.solo));
+  for (const lane of song.automation) {
+    if (!lane || lane.enabled === false) continue;
+    if (lane.param !== 'gain' && lane.param !== 'reverb' && lane.param !== 'delay') continue;
+    const val = evaluateAutomation(song, lane.track, lane.param, exactBar);
+    if (val === null) continue;
+    if (lane.track === 'master') {
+      if (lane.param === 'gain') graph.masterGain.gain.setTargetAtTime(clamp(val, 0, 1.4), time, 0.02);
+      else if (lane.param === 'reverb') graph.reverbReturn.gain.setTargetAtTime(clamp(val, 0, 1.5), time, 0.02);
+      else if (lane.param === 'delay') graph.delayReturn.gain.setTargetAtTime(clamp(val, 0, 1.5), time, 0.02);
+      continue;
+    }
+    const tr = song.tracks[lane.track];
+    const ch = graph.channels[lane.track];
+    if (!tr || !ch) continue;
+    const audible = !tr.muted && (!anySolo || Boolean(tr.solo));
+    const v = audible ? val : 0;
+    if (lane.param === 'gain') ch.fader.gain.setTargetAtTime(clamp(v, 0, 1.5), time, 0.02);
+    else if (lane.param === 'reverb') ch.reverbSend.gain.setTargetAtTime(clamp(v, 0, 1.2), time, 0.02);
+    else if (lane.param === 'delay') ch.delaySend.gain.setTargetAtTime(clamp(v, 0, 1.2), time, 0.02);
+  }
+}
+
 function scheduleStepEvents(graph, song, sec, barInSection, stepInBar, time, stepSec, beatSec, onHit) {
+  const exactBar = sec.startBar + barInSection + stepInBar / 16;
   const progress = sec.bars > 0 ? (barInSection + stepInBar / 16) / sec.bars : 0;
   const filterMult = sec.filterStart + (sec.filterEnd - sec.filterStart) * progress;
+
+  applyChannelAutomation(graph, song, exactBar, time);
 
   // Section-level Transition FX
   if (barInSection === 0 && stepInBar === 0 && sec.impact) {
@@ -1111,10 +1202,14 @@ function scheduleStepEvents(graph, song, sec, barInSection, stepInBar, time, ste
     const vel = typeof cell === 'object' && cell.vel !== undefined ? cell.vel : 0.85;
     const lenSteps = typeof cell === 'object' && cell.len !== undefined ? cell.len : 0.85;
     const durSec = lenSteps * stepSec;
+    const overrides = {
+      cutoff: evaluateAutomation(song, id, 'cutoff', exactBar),
+      resonance: evaluateAutomation(song, id, 'resonance', exactBar)
+    };
 
-    if (id === 'bass') triggerBass(graph, song, time, freq, vel, durSec, filterMult);
-    else if (id === 'arp') triggerArp(graph, song, time, freq, vel, durSec, filterMult);
-    else if (id === 'lead') triggerLead(graph, song, time, freq, vel, durSec, filterMult);
+    if (id === 'bass') triggerBass(graph, song, time, freq, vel, durSec, filterMult, overrides);
+    else if (id === 'arp') triggerArp(graph, song, time, freq, vel, durSec, filterMult, overrides);
+    else if (id === 'lead') triggerLead(graph, song, time, freq, vel, durSec, filterMult, overrides);
     onHit?.(id, vel);
   }
 
@@ -1128,13 +1223,17 @@ function scheduleStepEvents(graph, song, sec, barInSection, stepInBar, time, ste
         ...chords.map((c) => Math.ceil((c.bar || 0) + (c.lenBars || 1)))
       );
       const posInCycle = barInSection % cycleBars;
+      const padOverrides = {
+        cutoff: evaluateAutomation(song, 'pad', 'cutoff', exactBar),
+        resonance: evaluateAutomation(song, 'pad', 'resonance', exactBar)
+      };
       for (const ev of chords) {
         if ((ev.bar || 0) === posInCycle) {
           const freqs = (ev.notes || []).map(noteToFreq).filter(Boolean);
           if (freqs.length > 0) {
             const clampedBars = Math.min(ev.lenBars || 1, sec.bars - barInSection);
             const durSec = clampedBars * 16 * stepSec;
-            triggerPadChord(graph, song, time, freqs, ev.vel ?? 0.72, durSec, filterMult);
+            triggerPadChord(graph, song, time, freqs, ev.vel ?? 0.72, durSec, filterMult, padOverrides);
             onHit?.('pad', ev.vel ?? 0.72);
           }
         }
@@ -1245,6 +1344,26 @@ export class LivePlayer {
       this.currentStep = 0;
     }
     this.onStateChange?.(false);
+  }
+
+  async previewNote(trackId, noteName, vel = 0.85) {
+    if (!this.song) return;
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AudioCtx({ sampleRate: 48000 });
+      this.graph = createAudioGraph(this.ctx, this.song, { enableAnalyser: true });
+    }
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume();
+    }
+    this.graph.syncFromSong(this.song, this.ctx.currentTime);
+    const freq = noteToFreq(noteName);
+    if (!freq) return;
+    const t = this.ctx.currentTime + 0.01;
+    if (trackId === 'bass') triggerBass(this.graph, this.song, t, freq, vel, 0.22, 1.0);
+    else if (trackId === 'arp') triggerArp(this.graph, this.song, t, freq, vel, 0.24, 1.0);
+    else if (trackId === 'lead') triggerLead(this.graph, this.song, t, freq, vel, 0.32, 1.0);
+    else if (trackId === 'pad') triggerPadChord(this.graph, this.song, t, [freq], vel, 0.45, 1.0);
   }
 
   getAnalyser() {

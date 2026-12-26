@@ -8,6 +8,9 @@ import {
   noteToMidi,
   midiToNote,
   noteToFreq,
+  parseKeyString,
+  isMidiInScale,
+  evaluateAutomation,
   validateSong,
   computeTotalBars,
   computeSongDurationSec,
@@ -108,6 +111,45 @@ test('exportSongToMidi generates valid multi-track SMF Type 1 binary', async () 
   assert.equal(view.getUint16(12, false), 480); // 480 PPQ
   assert.equal(Buffer.from(midi.subarray(14, 18)).toString('ascii'), 'MTrk');
   assert.ok(midi.length > 5000);
+});
+
+test('scale helpers parse keys and filter in-scale MIDI notes accurately', () => {
+  const k = parseKeyString('F minor');
+  assert.equal(k.root, 'F');
+  assert.equal(k.rootPc, 5);
+  assert.equal(k.scale, 'minor');
+
+  // F minor notes: F, G, Ab, Bb, C, Db, Eb
+  assert.equal(isMidiInScale(noteToMidi('F3'), 5, 'minor'), true);
+  assert.equal(isMidiInScale(noteToMidi('Ab3'), 5, 'minor'), true);
+  assert.equal(isMidiInScale(noteToMidi('Db4'), 5, 'minor'), true);
+  assert.equal(isMidiInScale(noteToMidi('F#3'), 5, 'minor'), false);
+  assert.equal(isMidiInScale(noteToMidi('A3'), 5, 'minor'), false);
+});
+
+test('evaluateAutomation linearly interpolates breakpoints and respects enabled flag', async () => {
+  const song = await loadBundledSong();
+  assert.equal(evaluateAutomation(song, 'arp', 'cutoff', 0), 360);
+  // Halfway between bar 0 (360) and bar 8 (680) => 520
+  assert.equal(evaluateAutomation(song, 'arp', 'cutoff', 4), 520);
+  // Bypassing disables evaluation
+  song.automation[0].enabled = false;
+  assert.equal(evaluateAutomation(song, 'arp', 'cutoff', 4), null);
+});
+
+test('validateSong rejects invalid EQ, sidechainCurve, and malformed automation lanes', async () => {
+  const song = await loadBundledSong();
+  song.tracks.bass.eq = { lowCut: 5000, low: 25 };
+  song.tracks.bass.sidechainCurve = 'unknown-shape';
+  song.automation = [{ id: 'bad', track: 'arp', param: 'bogus', min: 100, max: 50, points: [{ bar: 0, value: 10 }] }];
+
+  const res = validateSong(song);
+  assert.equal(res.valid, false);
+  assert.ok(res.errors.some((e) => e.includes('eq.lowCut')));
+  assert.ok(res.errors.some((e) => e.includes('eq.low')));
+  assert.ok(res.errors.some((e) => e.includes('sidechainCurve')));
+  assert.ok(res.errors.some((e) => e.includes('automation[0].param')));
+  assert.ok(res.errors.some((e) => e.includes('min/max')));
 });
 
 test('Studio HTTP API handles valid queries, rejects invalid configs, and blocks traversal', async () => {
