@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenEdmStudio — 配置驱动电音工作站</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Transport & Actions Bar -->
+    <header class="topbar">
+      <div class="topbar-group brand-group">
+        <div class="brand-mark">OPEN<span class="brand-sub">EDM</span></div>
+        <select id="song-select" class="select-input" title="切换歌曲配置文件"></select>
+        <span id="dirty-badge" class="badge badge-dirty hidden">未保存</span>
+      </div>
+
+      <div class="topbar-group transport-group">
+        <button id="btn-play" class="btn btn-transport" title="播放 / 停止 (Space)">
+          <span id="play-icon">▶</span> <span id="play-label">播放</span>
+        </button>
+        <button id="btn-loop-sec" class="btn btn-ghost" title="锁定循环当前段落">循环段落: 关</button>
+
+        <div class="readout-box">
+          <span class="readout-label">位置</span>
+          <span id="pos-readout" class="mono-val">01.01</span>
+          <span id="sec-readout" class="sec-pill">Intro</span>
+        </div>
+
+        <div class="bpm-box">
+          <label for="bpm-input" class="readout-label">BPM</label>
+          <input id="bpm-input" type="number" min="60" max="200" step="1" value="126" class="num-input mono-val" />
+        </div>
+
+        <canvas id="spectrum" width="128" height="30" class="spectrum-canvas" title="实时频谱"></canvas>
+      </div>
+
+      <div class="topbar-group action-group">
+        <button id="btn-reload" class="btn btn-ghost" title="从磁盘重新读取配置文件">重载</button>
+        <button id="btn-save" class="btn btn-secondary" title="保存配置到磁盘 (⌘S)">保存配置</button>
+        <button id="btn-save-as" class="btn btn-ghost" title="另存为新的配置文件">另存为</button>
+        <button id="btn-midi" class="btn btn-secondary" title="导出多轨 MIDI (.mid)">导出 MIDI</button>
+        <button id="btn-compile" class="btn btn-primary" title="离线编译 48kHz WAV 与 MP3">编译 WAV</button>
+        <button id="btn-toggle-json" class="btn btn-ghost" title="展开/收起 JSON 配置文件面板">JSON</button>
+      </div>
+    </header>
+
+    <!-- Error / Status Toast Bar -->
+    <div id="banner" class="banner hidden" role="alert"></div>
+
+    <!-- Arrangement Timeline (Multi-Track Matrix) -->
+    <section class="timeline-bar" aria-label="多轨段落编排时间轴">
+      <div class="timeline-header">
+        <div class="timeline-header-left">
+          <span class="section-caption">多轨编排总览（点段落头跳播 · 双击循环 · 点下方音轨块切换样式 A/B/C/关）</span>
+          <button id="btn-toggle-matrix" class="btn btn-xs btn-ghost active" title="展开/折叠多轨编排块">多轨编排: 开</button>
+        </div>
+        <span id="song-meta" class="mono-muted">F minor · 72 bars · 2:17</span>
+      </div>
+      <div id="timeline-track" class="timeline-track"></div>
+      <div id="arrangement-matrix" class="arrangement-matrix"></div>
+    </section>
+
+    <!-- Main Studio Workspace -->
+    <main class="workspace" id="workspace">
+      <!-- Left: 6-Track Mixer + Master Bus -->
+      <aside class="panel mixer-panel">
+        <div class="panel-head">
+          <span class="panel-title">混音台</span>
+          <span class="panel-hint">点击轨道调音色与音序</span>
+        </div>
+        <div id="mixer-list" class="mixer-list"></div>
+
+        <div class="master-box">
+          <div class="panel-head compact">
+            <span class="panel-title">母带与全局效果</span>
+          </div>
+          <div id="master-controls" class="master-controls"></div>
+        </div>
+      </aside>
+
+      <!-- Center: Selected Track Synth Controls + Pattern Sequencer -->
+      <section class="editor-column">
+        <div class="panel synth-panel">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <span id="active-track-name" class="panel-title">Rolling Bass</span>
+              <span id="active-track-role" class="tag-muted">实时生效 · 拖动即听</span>
+            </div>
+            <div class="panel-head-right" id="track-send-quick"></div>
+          </div>
+          <div id="synth-grid" class="synth-grid"></div>
+        </div>
+
+        <div class="panel pattern-panel">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <span class="panel-title">音序器</span>
+              <div class="seg-tabs" id="seq-mode-tabs">
+                <button class="seg-tab active" data-seq-mode="all">全部音轨</button>
+                <button class="seg-tab" data-seq-mode="single">单轨精调</button>
+              </div>
+              <div id="pattern-tabs" class="seg-tabs"></div>
+            </div>
+            <div id="pattern-subbar" class="pattern-subbar"></div>
+          </div>
+          <div id="pattern-editor" class="pattern-editor"></div>
+        </div>
+      </section>
+
+      <!-- Right (Collapsible): Raw JSON Config Editor -->
+      <aside class="panel json-panel hidden" id="json-panel">
+        <div class="panel-head">
+          <span class="panel-title">配置文件 (JSON)</span>
+          <div class="json-actions">
+            <button id="btn-format-json" class="btn btn-xs btn-ghost">格式化</button>
+            <button id="btn-apply-json" class="btn btn-xs btn-primary">应用并校验</button>
+          </div>
+        </div>
+        <div id="json-errors" class="json-errors hidden"></div>
+        <textarea id="json-textarea" class="json-textarea" spellcheck="false"></textarea>
+        <div class="json-footer mono-muted" id="json-path-label">songs/neon-protocol.json</div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Compile Output Modal -->
+  <div id="compile-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span class="panel-title">编译歌曲产物</span>
+        <button id="btn-close-modal" class="btn btn-xs btn-ghost">关闭</button>
+      </div>
+      <div id="compile-progress-wrap" class="compile-progress-wrap">
+        <div class="progress-track"><div id="compile-progress-bar" class="progress-bar"></div></div>
+        <div id="compile-status-text" class="mono-muted">准备编译...</div>
+      </div>
+      <div id="compile-result" class="compile-result hidden">
+        <div class="compile-stats" id="compile-stats"></div>
+        <audio id="compile-audio" controls class="compile-audio"></audio>
+        <div class="compile-links" id="compile-links"></div>
+        <div class="compile-paths mono-muted" id="compile-paths"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

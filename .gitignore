@@ -1,0 +1,8 @@
+.DS_Store
+node_modules/
+exports/*.wav
+exports/*.mp3
+exports/*.mid
+.archify/
+*.tmp
+*.log

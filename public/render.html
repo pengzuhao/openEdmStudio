@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>OpenEdmStudio Headless Compiler</title>
+</head>
+<body>
+  <pre id="status">Initializing...</pre>
+  <script type="module">
+    import { renderSongOffline } from './engine.js';
+
+    const statusEl = document.getElementById('status');
+    const params = new URLSearchParams(location.search);
+    const slug = params.get('slug') || 'neon-protocol';
+    const mp3 = params.get('mp3') ?? '1';
+
+    async function run() {
+      try {
+        statusEl.textContent = `Fetching song "${slug}"...`;
+        const res = await fetch(`/api/songs/${encodeURIComponent(slug)}`);
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ error: res.statusText }));
+          throw new Error(err.error || `HTTP ${res.status}`);
+        }
+        const { song } = await res.json();
+        const compiled = await renderSongOffline(song, {
+          sampleRate: 48000,
+          onProgress: (_p, msg) => { statusEl.textContent = msg; }
+        });
+
+        statusEl.textContent = 'Uploading WAV to local exporter...';
+        const uploadUrl = `/api/export/wav?slug=${encodeURIComponent(slug)}&mp3=${encodeURIComponent(mp3)}&peakDb=${compiled.stats.peakDb}&rmsDb=${compiled.stats.rmsDb}&durationSec=${compiled.durationSec}`;
+        const up = await fetch(uploadUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: compiled.wavBytes
+        });
+        if (!up.ok) {
+          const err = await up.json().catch(() => ({ error: up.statusText }));
+          throw new Error(err.error || `Upload failed (${up.status})`);
+        }
+        const data = await up.json();
+        statusEl.textContent = `DONE: ${JSON.stringify(data)}`;
+      } catch (err) {
+        statusEl.textContent = `ERROR: ${err.message}`;
+        await fetch('/api/render-error', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ error: err.message })
+        }).catch(() => {});
+      }
+    }
+
+    run();
+  </script>
+</body>
+</html>

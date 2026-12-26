@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run unit & API test suite
+        run: npm test
+
+      - name: Validate bundled song config & export MIDI
+        run: |
+          npm run validate -- songs/neon-protocol.json
+          npm run midi -- songs/neon-protocol.json

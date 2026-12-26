@@ -1,0 +1,24 @@
+name: Feature Request
+description: Propose a new synthesizer voice, audio effect, sequencer view, export format, or genre preset for OpenEdmStudio
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What music production or config-driven workflow need does this address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the JSON schema extension, DSP behavior, or Studio UI interaction you envision.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Optional workarounds or DAW/CLI trade-offs you considered.

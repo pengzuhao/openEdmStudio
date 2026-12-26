@@ -1,0 +1,32 @@
+{
+  "name": "open-edm-studio",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "OpenEdmStudio — Local-first, config-driven Melodic Techno & EDM workstation with real-time Web Audio synthesis, multi-track arrangement matrix, 48kHz offline WAV/MP3 compilation, and multi-track MIDI export.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "edm",
+    "melodic-techno",
+    "web-audio",
+    "synthesizer",
+    "sequencer",
+    "daw",
+    "music-as-code",
+    "midi",
+    "wav"
+  ],
+  "bin": {
+    "open-edm-studio": "./cli.mjs"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "validate": "node cli.mjs validate",
+    "midi": "node cli.mjs midi",
+    "compile": "node cli.mjs compile",
+    "verify": "bash scripts/verify.sh"
+  }
+}

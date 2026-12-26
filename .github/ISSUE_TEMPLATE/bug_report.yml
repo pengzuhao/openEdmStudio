@@ -1,0 +1,47 @@
+name: Bug Report
+description: Report a bug in OpenEdmStudio (Web UI, Web Audio engine, song schema validation, WAV/MP3 compiler, or MIDI exporter)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected Surface
+      options:
+        - Studio Web UI (Timeline / Mixer / Sequencer / JSON Editor)
+        - Web Audio DSP Engine (Playback / Voice Pool / Effects)
+        - Offline WAV / MP3 Compiler (GUI or CLI)
+        - Multi-Track MIDI Exporter
+        - Song Schema Validation / Local HTTP Server
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Load `songs/neon-protocol.json`
+        2. Click ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, browser version, Node.js version (`node -v`), and optional `ffmpeg -version`.
+      placeholder: "macOS 15, Chrome 134, Node v22.x"
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Minimal Song Config or Error Output
+      description: Paste a minimal song JSON snippet or console/CLI error output.
+      render: text
