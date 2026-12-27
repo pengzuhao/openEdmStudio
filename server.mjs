@@ -18,6 +18,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const LIB_DIR = path.join(__dirname, 'lib');
 const SONGS_DIR = path.join(__dirname, 'songs');
 const EXPORTS_DIR = path.join(__dirname, 'exports');
+const STEMS_DIR = path.join(__dirname, 'stems');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -27,6 +28,11 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.wav': 'audio/wav',
   '.mp3': 'audio/mpeg',
+  '.flac': 'audio/flac',
+  '.ogg': 'audio/ogg',
+  '.m4a': 'audio/mp4',
+  '.lrc': 'text/plain; charset=utf-8',
+  '.srt': 'text/plain; charset=utf-8',
   '.mid': 'audio/midi',
   '.svg': 'image/svg+xml'
 };
@@ -34,6 +40,7 @@ const MIME_TYPES = {
 async function ensureDirs() {
   await fs.mkdir(SONGS_DIR, { recursive: true });
   await fs.mkdir(EXPORTS_DIR, { recursive: true });
+  await fs.mkdir(STEMS_DIR, { recursive: true });
 }
 
 function sendJson(res, status, data) {
@@ -105,6 +112,9 @@ async function listSongs() {
         genre: song.genre || '',
         bars: computeTotalBars(song),
         durationSec: Math.round(computeSongDurationSec(song)),
+        hasStems: Array.isArray(song.audioTracks) && song.audioTracks.length > 0,
+        stemCount: Array.isArray(song.audioTracks) ? song.audioTracks.length : 0,
+        hasLyrics: Boolean(song.lyrics?.src || song.lyrics?.content),
         valid: check.valid,
         errors: check.errors
       });
@@ -126,24 +136,59 @@ async function listSongs() {
   return items;
 }
 
-async function transcodeMp3(wavPath, mp3Path) {
+async function runFfmpeg(args, timeout = 180000) {
   const candidates = ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg'];
   let lastErr = null;
   for (const bin of candidates) {
     try {
-      await execFileAsync(bin, [
-        '-y', '-hide_banner', '-loglevel', 'error',
-        '-i', wavPath,
-        '-codec:a', 'libmp3lame', '-b:a', '320k',
-        mp3Path
-      ], { timeout: 60000 });
-      const st = await fs.stat(mp3Path);
-      return { ok: true, size: st.size };
+      await execFileAsync(bin, ['-y', '-hide_banner', '-loglevel', 'error', ...args], { timeout });
+      return { ok: true, bin };
     } catch (err) {
       lastErr = err;
     }
   }
   return { ok: false, error: lastErr?.message || 'ffmpeg 不可用' };
+}
+
+async function transcodeMp3(wavPath, mp3Path) {
+  const r = await runFfmpeg(['-i', wavPath, '-codec:a', 'libmp3lame', '-b:a', '320k', mp3Path], 90000);
+  if (!r.ok) return r;
+  const st = await fs.stat(mp3Path);
+  return { ok: true, size: st.size };
+}
+
+async function renderHighResMasters(srcWavPath, outBaseNoExt, targetRate) {
+  const wavOut = `${outBaseNoExt}.wav`;
+  const flacOut = `${outBaseNoExt}.flac`;
+  const filter = `aresample=${targetRate}:dither_method=triangular`;
+
+  const wRes = await runFfmpeg([
+    '-i', srcWavPath,
+    '-af', filter,
+    '-c:a', 'pcm_s24le',
+    wavOut
+  ], 180000);
+  if (!wRes.ok) return { ok: false, error: wRes.error };
+
+  const fRes = await runFfmpeg([
+    '-i', wavOut,
+    '-c:a', 'flac',
+    '-sample_fmt', 's32',
+    '-bits_per_raw_sample', '24',
+    '-compression_level', '5',
+    flacOut
+  ], 180000);
+
+  const wavStat = await fs.stat(wavOut);
+  const flacStat = fRes.ok ? await fs.stat(flacOut) : null;
+  return {
+    ok: true,
+    wavPath: wavOut,
+    wavBytes: wavStat.size,
+    flacPath: flacStat ? flacOut : null,
+    flacBytes: flacStat ? flacStat.size : null,
+    flacNote: fRes.ok ? null : fRes.error
+  };
 }
 
 function isLoopbackHost(hostHeader) {
@@ -211,31 +256,96 @@ export function createStudioServer(options = {}) {
         return sendJson(res, 200, { ok: true, slug, path: filePath });
       }
 
-      // API: export compiled WAV (+ optional 320k MP3 via ffmpeg)
+      // API: export compiled WAV (+ optional 320k MP3 / 96k-24bit / 192k-24bit 超清母带)
       if (req.method === 'POST' && pathname === '/api/export/wav') {
         const slug = sanitizeSlug(url.searchParams.get('slug') || 'track');
         const wantMp3 = url.searchParams.get('mp3') !== '0';
+        const quality = (url.searchParams.get('quality') || 'standard').toLowerCase();
         const peakDb = url.searchParams.get('peakDb') || '';
         const rmsDb = url.searchParams.get('rmsDb') || '';
         const durationSec = url.searchParams.get('durationSec') || '';
 
-        const wavBuf = await readBodyBuffer(req, 120 * 1024 * 1024);
+        const wavBuf = await readBodyBuffer(req, 250 * 1024 * 1024);
         if (wavBuf.length < 44 || wavBuf.subarray(0, 4).toString('ascii') !== 'RIFF') {
           return sendJson(res, 400, { error: '无效的 WAV 音频数据' });
         }
 
         await ensureDirs();
-        const wavFile = `${slug}.wav`;
-        const wavPath = path.join(EXPORTS_DIR, wavFile);
-        await fs.writeFile(wavPath, wavBuf);
+        const baseWavFile = `${slug}.wav`;
+        const baseWavPath = path.join(EXPORTS_DIR, baseWavFile);
+        await fs.writeFile(baseWavPath, wavBuf);
+
+        let finalWavFile = baseWavFile;
+        let finalWavPath = baseWavPath;
+        let finalWavBytes = wavBuf.length;
+        let flacFile = null;
+        let flacPath = null;
+        let flacUrl = null;
+        let flacBytes = null;
+        let masterSpec = '48 kHz / 16-bit PCM WAV';
+        let masterNote = null;
+
+        if (quality === 'hires' || quality === 'master192') {
+          const targetRate = quality === 'master192' ? 192000 : 96000;
+          const tag = quality === 'master192' ? '192k-24bit-master' : '96k-24bit-hires';
+          const outBase = path.join(EXPORTS_DIR, `${slug}-${tag}`);
+          const hr = await renderHighResMasters(baseWavPath, outBase, targetRate);
+          if (hr.ok) {
+            finalWavFile = `${slug}-${tag}.wav`;
+            finalWavPath = hr.wavPath;
+            finalWavBytes = hr.wavBytes;
+            masterSpec = quality === 'master192'
+              ? '192 kHz / 24-bit 超清母带 WAV & FLAC'
+              : '96 kHz / 24-bit Hi-Res WAV & FLAC';
+            if (hr.flacPath) {
+              flacFile = `${slug}-${tag}.flac`;
+              flacPath = hr.flacPath;
+              flacUrl = `/exports/${encodeURIComponent(flacFile)}`;
+              flacBytes = hr.flacBytes;
+            }
+          } else {
+            masterNote = hr.error;
+          }
+        }
+
+        // Copy matching LRC alongside export if song has lyrics
+        let lrcFile = null;
+        let lrcPath = null;
+        let lrcUrl = null;
+        try {
+          const songRaw = await fs.readFile(path.join(SONGS_DIR, `${slug}.json`), 'utf8');
+          const songObj = JSON.parse(songRaw);
+          let lrcContent = songObj?.lyrics?.content || '';
+          if (!lrcContent && songObj?.lyrics?.src?.startsWith('/stems/')) {
+            const rel = songObj.lyrics.src.slice('/stems/'.length);
+            const srcPath = safeResolve(STEMS_DIR, rel);
+            if (srcPath) lrcContent = await fs.readFile(srcPath, 'utf8').catch(() => '');
+          }
+          if (lrcContent.trim()) {
+            lrcFile = `${slug}.lrc`;
+            lrcPath = path.join(EXPORTS_DIR, lrcFile);
+            await fs.writeFile(lrcPath, lrcContent, 'utf8');
+            lrcUrl = `/exports/${encodeURIComponent(lrcFile)}`;
+          }
+        } catch {}
 
         const result = {
           ok: true,
           slug,
-          wavFile,
-          wavPath,
-          wavUrl: `/exports/${encodeURIComponent(wavFile)}`,
-          wavBytes: wavBuf.length,
+          quality,
+          masterSpec,
+          masterNote,
+          wavFile: finalWavFile,
+          wavPath: finalWavPath,
+          wavUrl: `/exports/${encodeURIComponent(finalWavFile)}`,
+          wavBytes: finalWavBytes,
+          flacFile,
+          flacPath,
+          flacUrl,
+          flacBytes,
+          lrcFile,
+          lrcPath,
+          lrcUrl,
           peakDb: peakDb ? Number(peakDb) : null,
           rmsDb: rmsDb ? Number(rmsDb) : null,
           durationSec: durationSec ? Number(durationSec) : null,
@@ -249,7 +359,7 @@ export function createStudioServer(options = {}) {
         if (wantMp3) {
           const mp3File = `${slug}.mp3`;
           const mp3Path = path.join(EXPORTS_DIR, mp3File);
-          const tr = await transcodeMp3(wavPath, mp3Path);
+          const tr = await transcodeMp3(baseWavPath, mp3Path);
           if (tr.ok) {
             result.mp3File = mp3File;
             result.mp3Path = mp3Path;
@@ -264,6 +374,18 @@ export function createStudioServer(options = {}) {
           onRenderComplete(result);
         }
         return sendJson(res, 200, result);
+      }
+
+      // API: save .lrc lyrics file into stems/<slug>/lyrics.lrc
+      if (req.method === 'PUT' && pathname.startsWith('/api/lyrics/')) {
+        const slug = sanitizeSlug(pathname.slice('/api/lyrics/'.length));
+        const buf = await readBodyBuffer(req, 1024 * 1024);
+        const text = buf.toString('utf8');
+        const dir = path.join(STEMS_DIR, slug);
+        await fs.mkdir(dir, { recursive: true });
+        const filePath = path.join(dir, 'lyrics.lrc');
+        await fs.writeFile(filePath, text, 'utf8');
+        return sendJson(res, 200, { ok: true, slug, src: `/stems/${slug}/lyrics.lrc`, path: filePath });
       }
 
       // API: headless render error callback (for CLI compile)
@@ -314,7 +436,7 @@ export function createStudioServer(options = {}) {
         const files = await fs.readdir(EXPORTS_DIR);
         const list = [];
         for (const f of files.sort()) {
-          if (!/\.(wav|mp3|mid)$/i.test(f)) continue;
+          if (!/\.(wav|mp3|mid|flac|lrc)$/i.test(f)) continue;
           const st = await fs.stat(path.join(EXPORTS_DIR, f));
           list.push({
             file: f,
@@ -324,6 +446,13 @@ export function createStudioServer(options = {}) {
           });
         }
         return sendJson(res, 200, { exports: list, exportsDir: EXPORTS_DIR });
+      }
+
+      // Static: /stems/*
+      if (req.method === 'GET' && pathname.startsWith('/stems/')) {
+        const target = safeResolve(STEMS_DIR, pathname.slice('/stems/'.length));
+        if (target && await serveStaticFile(res, target)) return;
+        return sendJson(res, 404, { error: '分轨文件不存在' });
       }
 
       // Static: /exports/*

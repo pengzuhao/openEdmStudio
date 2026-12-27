@@ -12,7 +12,14 @@ import {
   computeSongDurationSec,
   sanitizeSlug
 } from '/lib/schema.mjs';
-import { LivePlayer, buildSectionTimeline, renderSongOffline } from './engine.js';
+import { LivePlayer, buildSectionTimeline, renderSongOffline, getCachedStemPeaks } from './engine.js';
+import { parseLrc, formatLrc, getActiveLyricIndex } from '/lib/lrc.mjs';
+
+const AUDIO_TRACK_DEFS = [
+  { key: 'cutoff', label: '低通滤波 Cutoff', min: 250, max: 18000, step: 50, unit: 'Hz' },
+  { key: 'resonance', label: '滤波共鸣 Q', min: 0.5, max: 8, step: 0.1, unit: '' },
+  { key: 'offsetSec', label: '首拍对齐偏移', min: -0.5, max: 0.5, step: 0.01, unit: 's' }
+];
 
 // ── Synth Parameter Definitions per Track ──────────────────────────────────
 
@@ -135,6 +142,11 @@ const state = {
   activeBar: 0,
   loopSectionIndex: null,
   jsonOpen: false,
+  lyricsOpen: false,
+  lyricLines: [],
+  lyricRawText: '',
+  activeLyricIdx: -1,
+  currentSec: 0,
   // Piano Roll + Scale Lock
   scaleRootPc: 5,        // F
   scaleName: 'minor',
@@ -157,8 +169,10 @@ const el = {
   btnPlay: document.getElementById('btn-play'),
   playIcon: document.getElementById('play-icon'),
   playLabel: document.getElementById('play-label'),
+  btnSoloVocal: document.getElementById('btn-solo-vocal'),
   btnLoopSec: document.getElementById('btn-loop-sec'),
   posReadout: document.getElementById('pos-readout'),
+  timeReadout: document.getElementById('time-readout'),
   secReadout: document.getElementById('sec-readout'),
   bpmInput: document.getElementById('bpm-input'),
   spectrum: document.getElementById('spectrum'),
@@ -170,7 +184,10 @@ const el = {
   btnSave: document.getElementById('btn-save'),
   btnSaveAs: document.getElementById('btn-save-as'),
   btnMidi: document.getElementById('btn-midi'),
+  qualitySelect: document.getElementById('quality-select'),
   btnCompile: document.getElementById('btn-compile'),
+  btnImportLrc: document.getElementById('btn-import-lrc'),
+  btnToggleLyrics: document.getElementById('btn-toggle-lyrics'),
   btnToggleJson: document.getElementById('btn-toggle-json'),
   banner: document.getElementById('banner'),
   songMeta: document.getElementById('song-meta'),
@@ -188,6 +205,9 @@ const el = {
   workspace: document.getElementById('workspace'),
   mixerList: document.getElementById('mixer-list'),
   masterControls: document.getElementById('master-controls'),
+  waveformPanel: document.getElementById('waveform-panel'),
+  waveformLanes: document.getElementById('waveform-lanes'),
+  stemLoadStatus: document.getElementById('stem-load-status'),
   activeTrackName: document.getElementById('active-track-name'),
   inspectorTabs: document.getElementById('inspector-tabs'),
   seqModeTabs: document.getElementById('seq-mode-tabs'),
@@ -195,6 +215,19 @@ const el = {
   patternTabs: document.getElementById('pattern-tabs'),
   patternSubbar: document.getElementById('pattern-subbar'),
   patternEditor: document.getElementById('pattern-editor'),
+  lyricsPanel: document.getElementById('lyrics-panel'),
+  lyricsList: document.getElementById('lyrics-list'),
+  lyricsCountLabel: document.getElementById('lyrics-count-label'),
+  lrcOffsetReadout: document.getElementById('lrc-offset-readout'),
+  btnLrcMinus: document.getElementById('btn-lrc-minus'),
+  btnLrcPlus: document.getElementById('btn-lrc-plus'),
+  btnEditLrcInline: document.getElementById('btn-edit-lrc-inline'),
+  lrcModal: document.getElementById('lrc-modal'),
+  btnCloseLrcModal: document.getElementById('btn-close-lrc-modal'),
+  lrcFileInput: document.getElementById('lrc-file-input'),
+  lrcModalTextarea: document.getElementById('lrc-modal-textarea'),
+  btnLrcCancel: document.getElementById('btn-lrc-cancel'),
+  btnLrcApply: document.getElementById('btn-lrc-apply'),
   jsonPanel: document.getElementById('json-panel'),
   jsonErrors: document.getElementById('json-errors'),
   jsonTextarea: document.getElementById('json-textarea'),
@@ -217,6 +250,12 @@ const el = {
 const ledTimers = {};
 
 const player = new LivePlayer({
+  onTime: (sec) => {
+    state.currentSec = sec;
+    if (el.timeReadout) el.timeReadout.textContent = formatClock(sec);
+    updateWaveformPlayheads(sec);
+    updateLiveLyricsHighlight(sec);
+  },
   onStep: ({ bar, step, sectionIndex, sectionName }) => {
     const prevBar = state.activeBar;
     state.activeBar = bar;
@@ -329,6 +368,28 @@ function formatDuration(sec) {
   const m = Math.floor(sec / 60);
   const s = Math.round(sec % 60);
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function formatClock(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const m = Math.floor(s / 60);
+  const rem = s - m * 60;
+  return `${String(m).padStart(2, '0')}:${rem < 10 ? '0' : ''}${rem.toFixed(1)}`;
+}
+
+function getAudioTracks() {
+  return Array.isArray(state.song?.audioTracks) ? state.song.audioTracks : [];
+}
+
+function findAudioTrack(id) {
+  return getAudioTracks().find((t) => t.id === id) || null;
+}
+
+function isAudioTrackAudible(at) {
+  const audioTracks = getAudioTracks();
+  const anySolo = TRACK_IDS.some((id) => Boolean(state.song?.tracks?.[id]?.solo))
+    || audioTracks.some((x) => Boolean(x?.solo));
+  return !at.muted && (!anySolo || Boolean(at.solo));
 }
 
 function resetHistory(song) {
@@ -486,9 +547,70 @@ async function loadSong(slug) {
 
   player.setSong(state.song);
   player.setLoopSection(null);
+  state.currentSec = 0;
+  if (el.timeReadout) el.timeReadout.textContent = '00:00.0';
   updateLoopButton();
+
+  const hasStems = getAudioTracks().length > 0;
+  if (hasStems) {
+    state.selectedTrack = getAudioTracks()[0].id;
+    state.lyricsOpen = true;
+    state.matrixOpen = false;
+    el.btnToggleMatrix.textContent = '多轨编排: 关';
+    el.btnToggleMatrix.classList.remove('active');
+  } else {
+    if (!TRACK_IDS.includes(state.selectedTrack)) state.selectedTrack = 'bass';
+    state.lyricsOpen = Boolean(state.song.lyrics?.src || state.song.lyrics?.content);
+  }
+  syncRightPanelClasses();
+  updateSoloVocalButton();
   ensureValidSelectedPattern();
+  await loadSongLyrics();
   renderAll();
+
+  if (hasStems) {
+    if (el.stemLoadStatus) el.stemLoadStatus.textContent = '正在解码 48 kHz 无损分轨波形...';
+    player.preloadStems(state.song).then(() => {
+      if (el.stemLoadStatus) el.stemLoadStatus.textContent = '点击波形任意位置即刻跳播';
+      drawAllStemWaveforms();
+    }).catch((err) => {
+      if (el.stemLoadStatus) el.stemLoadStatus.textContent = `分轨加载失败: ${err.message}`;
+    });
+  }
+}
+
+async function loadSongLyrics() {
+  state.lyricLines = [];
+  state.lyricRawText = '';
+  state.activeLyricIdx = -1;
+  const lyr = state.song?.lyrics;
+  if (!lyr) return;
+  let raw = lyr.content || '';
+  if (!raw && lyr.src) {
+    try {
+      const res = await fetch(`${lyr.src}?t=${Date.now()}`);
+      if (res.ok) raw = await res.text();
+    } catch {}
+  }
+  state.lyricRawText = raw;
+  if (raw.trim()) {
+    state.lyricLines = parseLrc(raw).lines;
+  }
+}
+
+function syncRightPanelClasses() {
+  el.lyricsPanel.classList.toggle('hidden', !state.lyricsOpen);
+  el.workspace.classList.toggle('with-lyrics', state.lyricsOpen);
+  el.btnToggleLyrics.classList.toggle('active', state.lyricsOpen);
+}
+
+function updateSoloVocalButton() {
+  const vocal = findAudioTrack('vocals');
+  el.btnSoloVocal.classList.toggle('hidden', !vocal);
+  if (!vocal) return;
+  const isOnlyVocal = Boolean(vocal.solo) && getAudioTracks().every((t) => t.id === 'vocals' || !t.solo);
+  el.btnSoloVocal.classList.toggle('active', isOnlyVocal);
+  el.btnSoloVocal.textContent = isOnlyVocal ? '✓ 女声清唱中' : '仅听女声清唱';
 }
 
 async function saveSong(targetSlug = state.currentSlug) {
@@ -527,7 +649,7 @@ function renderSongSelect() {
     const opt = document.createElement('option');
     opt.value = item.slug;
     opt.textContent = item.valid
-      ? `${item.title} (${item.bpm} BPM · ${item.slug}.json)`
+      ? `${item.hasStems ? '🎤 ' : ''}${item.title} (${item.bpm} BPM${item.hasStems ? ` · ${item.stemCount} Stems` : ''})`
       : `[错误] ${item.filename}`;
     el.songSelect.appendChild(opt);
   }
@@ -541,8 +663,11 @@ function renderAll() {
   renderAutomationPanel();
   renderMixer();
   renderMasterControls();
+  renderWaveformPanel();
   renderTrackInspector();
   renderPatternEditor();
+  renderLyricsPanel();
+  updateSoloVocalButton();
 }
 
 function renderTimeline() {
@@ -660,6 +785,7 @@ function selectTrack(trackId) {
   ensureValidSelectedPattern();
   renderArrangementMatrix();
   renderMixer();
+  renderWaveformPanel();
   renderTrackInspector();
   renderPatternEditor();
 }
@@ -697,6 +823,74 @@ function updateLoopButton() {
 function renderMixer() {
   el.mixerList.innerHTML = '';
   const curSec = state.song.arrangement[state.activeSectionIndex];
+  const audioTracks = getAudioTracks();
+
+  if (audioTracks.length > 0) {
+    const hdr = document.createElement('div');
+    hdr.className = 'mixer-group-label';
+    hdr.innerHTML = '<span>人声与音频分轨 (Audio Stems)</span><span style="color:var(--teal)">48kHz</span>';
+    el.mixerList.appendChild(hdr);
+
+    for (const at of audioTracks) {
+      const strip = document.createElement('div');
+      strip.className = `channel-strip${state.selectedTrack === at.id ? ' selected' : ''}`;
+      strip.dataset.track = at.id;
+      const isVocal = at.id === 'vocals' || at.role === 'vocal';
+      strip.innerHTML = `
+        <div class="channel-top">
+          <div class="channel-id">
+            <span class="hit-led" style="background:${at.color || '#2dd4bf'};opacity:${isAudioTrackAudible(at) ? 0.9 : 0.2}"></span>
+            <span class="channel-name">${at.label || at.id}</span>
+            <span class="stem-badge ${isVocal ? 'vocal' : ''}">${isVocal ? 'VOCAL' : 'STEM'}</span>
+          </div>
+          <div class="ms-btns">
+            <button class="ms-btn mute ${at.muted ? 'on' : ''}" data-action="mute" title="静音">M</button>
+            <button class="ms-btn solo ${at.solo ? 'on' : ''}" data-action="solo" title="独奏">S</button>
+          </div>
+        </div>
+        <div class="channel-fader-row">
+          <input type="range" class="accent-teal" min="0" max="1.35" step="0.01" value="${at.gain ?? 0.9}" data-fader="${at.id}" />
+          <span class="fader-val" data-fader-val="${at.id}">${Math.round((at.gain ?? 0.9) * 100)}%</span>
+        </div>
+      `;
+
+      strip.addEventListener('click', (e) => {
+        if (e.target.closest('button') || e.target.tagName === 'INPUT') return;
+        selectTrack(at.id);
+      });
+      strip.querySelector('[data-action="mute"]').addEventListener('click', (e) => {
+        e.stopPropagation();
+        at.muted = !at.muted;
+        markDirty();
+        renderMixer();
+        drawAllStemWaveforms();
+        updateSoloVocalButton();
+      });
+      strip.querySelector('[data-action="solo"]').addEventListener('click', (e) => {
+        e.stopPropagation();
+        at.solo = !at.solo;
+        markDirty();
+        renderMixer();
+        drawAllStemWaveforms();
+        updateSoloVocalButton();
+      });
+      const fader = strip.querySelector(`[data-fader="${at.id}"]`);
+      const faderVal = strip.querySelector(`[data-fader-val="${at.id}"]`);
+      fader.addEventListener('input', () => {
+        at.gain = Number(fader.value);
+        faderVal.textContent = `${Math.round(at.gain * 100)}%`;
+        markDirty();
+        drawAllStemWaveforms();
+      });
+
+      el.mixerList.appendChild(strip);
+    }
+
+    const synHdr = document.createElement('div');
+    synHdr.className = 'mixer-group-label';
+    synHdr.innerHTML = '<span>合成器叠轨 (Synth Overlay)</span><span>MIDI</span>';
+    el.mixerList.appendChild(synHdr);
+  }
 
   for (const id of TRACK_IDS) {
     const tr = state.song.tracks[id];
@@ -1006,16 +1200,53 @@ function updateAutoPlayhead(bar, step) {
 
 function renderTrackInspector() {
   const id = state.selectedTrack;
-  const tr = state.song.tracks[id];
-  if (!tr.synth) tr.synth = {};
-  if (!tr.eq) tr.eq = { lowCut: id === 'kick' || id === 'bass' ? 24 : 120, low: 0, mid: 0, high: 0 };
+  const audioTr = findAudioTrack(id);
 
-  el.activeTrackName.textContent = `${tr.label || id}`;
   el.inspectorTabs.querySelectorAll('[data-insp]').forEach((b) => {
     b.classList.toggle('active', b.dataset.insp === state.inspectorTab);
   });
 
   el.synthGrid.innerHTML = '';
+
+  if (audioTr) {
+    if (!audioTr.eq) audioTr.eq = { lowCut: id === 'vocals' ? 110 : 28, low: 0, mid: 0, high: 0 };
+    el.activeTrackName.textContent = `${audioTr.label || id} (Audio Stem)`;
+
+    if (state.inspectorTab === 'eq') {
+      renderTrackEqInspector(id, audioTr);
+      return;
+    }
+    if (state.inspectorTab === 'sidechain') {
+      renderTrackSidechainInspector(id, audioTr);
+      return;
+    }
+
+    for (const def of AUDIO_TRACK_DEFS) {
+      const curVal = audioTr[def.key] ?? (def.key === 'cutoff' ? 18000 : def.key === 'resonance' ? 0.8 : 0);
+      const card = buildParamCard(def.label, curVal, def, 'accent-teal', (newVal) => {
+        audioTr[def.key] = newVal;
+        markDirty();
+      });
+      el.synthGrid.appendChild(card);
+    }
+
+    for (const def of SEND_DEFS) {
+      const curVal = audioTr[def.key] ?? 0;
+      const card = buildParamCard(def.label, curVal, def, 'accent-amber', (newVal) => {
+        audioTr[def.key] = newVal;
+        markDirty();
+      });
+      el.synthGrid.appendChild(card);
+    }
+    return;
+  }
+
+  const tr = state.song.tracks[id];
+  if (!tr) return;
+  if (!tr.synth) tr.synth = {};
+  if (!tr.eq) tr.eq = { lowCut: id === 'kick' || id === 'bass' ? 24 : 120, low: 0, mid: 0, high: 0 };
+
+  el.activeTrackName.textContent = `${tr.label || id}`;
 
   if (state.inspectorTab === 'eq') {
     renderTrackEqInspector(id, tr);
@@ -1283,6 +1514,12 @@ function renderPatternEditor() {
   el.patternTabs.classList.remove('hidden');
   const id = state.selectedTrack;
   const tr = state.song.tracks[id];
+  if (!tr) {
+    el.patternTabs.innerHTML = '';
+    el.patternSubbar.innerHTML = '';
+    el.patternEditor.innerHTML = '<div class="lrc-empty">当前选中音频分轨（Audio Stem）— 请在上方波形区点击跳播、在通道条调节混响/EQ/侧链，或点击左侧「合成器叠轨」编辑 MIDI 音序。</div>';
+    return;
+  }
   const patNames = Object.keys(tr.patterns || {});
   if (!tr.patterns[state.selectedPattern]) state.selectedPattern = patNames[0];
 
@@ -1989,6 +2226,249 @@ function updateStepPlayhead(step) {
   });
 }
 
+// ── Multi-Track Audio Stem Waveforms & Variant B Real-Time Lyrics ─────────
+
+function renderWaveformPanel() {
+  const audioTracks = getAudioTracks();
+  el.waveformPanel.classList.toggle('hidden', audioTracks.length === 0);
+  if (audioTracks.length === 0) return;
+
+  el.waveformLanes.innerHTML = '';
+  for (const at of audioTracks) {
+    const lane = document.createElement('div');
+    lane.className = `wave-lane${state.selectedTrack === at.id ? ' selected' : ''}${isAudioTrackAudible(at) ? '' : ' muted'}`;
+    lane.innerHTML = `
+      <div class="wave-lane-meta">
+        <span class="wave-lane-name" style="color:${at.color || '#2dd4bf'}">${at.label || at.id}</span>
+        <span class="mono-muted">${Math.round((at.gain ?? 0.9) * 100)}% · Rev ${Math.round((at.reverb ?? 0) * 100)}%</span>
+      </div>
+      <div class="wave-canvas-wrap">
+        <canvas class="wave-canvas" data-stem-canvas="${at.id}"></canvas>
+      </div>
+    `;
+    lane.querySelector('.wave-lane-meta').addEventListener('click', () => selectTrack(at.id));
+    const canvas = lane.querySelector('canvas');
+    canvas.addEventListener('click', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+      const dur = Math.max(1, computeSongDurationSec(state.song));
+      selectTrack(at.id);
+      player.seekToSec(ratio * dur);
+      if (!player.playing) player.start();
+    });
+    el.waveformLanes.appendChild(lane);
+  }
+  drawAllStemWaveforms();
+}
+
+function drawAllStemWaveforms() {
+  const audioTracks = getAudioTracks();
+  if (audioTracks.length === 0) return;
+  const dur = Math.max(1, computeSongDurationSec(state.song));
+  const progress = Math.max(0, Math.min(1, (state.currentSec || 0) / dur));
+  const timeline = buildSectionTimeline(state.song);
+  const totalBars = Math.max(1, computeTotalBars(state.song));
+  const dpr = window.devicePixelRatio || 1;
+
+  for (const at of audioTracks) {
+    const canvas = el.waveformLanes.querySelector(`canvas[data-stem-canvas="${at.id}"]`);
+    if (!canvas) continue;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    const w = Math.floor(rect.width * dpr);
+    const h = Math.floor(rect.height * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx2d = canvas.getContext('2d');
+    ctx2d.clearRect(0, 0, w, h);
+
+    // Section grid markers
+    ctx2d.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx2d.lineWidth = dpr;
+    for (const sec of timeline) {
+      if (sec.startBar > 0) {
+        const sx = (sec.startBar / totalBars) * w;
+        ctx2d.beginPath();
+        ctx2d.moveTo(sx, 0);
+        ctx2d.lineTo(sx, h);
+        ctx2d.stroke();
+      }
+    }
+
+    const peaks = getCachedStemPeaks(at.src);
+    const mid = h / 2;
+    const audible = isAudioTrackAudible(at);
+    const color = at.color || '#2dd4bf';
+    const gainScale = Math.min(1.2, (at.gain ?? 0.9) / 0.9);
+
+    if (peaks) {
+      const bw = w / peaks.length;
+      for (let i = 0; i < peaks.length; i++) {
+        const amp = Math.max(2 * dpr, peaks[i] * gainScale * (h * 0.44));
+        const played = (i / peaks.length) <= progress;
+        ctx2d.fillStyle = !audible ? 'rgba(100,116,139,0.22)' : played ? color : `${color}55`;
+        ctx2d.fillRect(i * bw, mid - amp, Math.max(1, bw - dpr * 0.7), amp * 2);
+      }
+    } else {
+      ctx2d.fillStyle = 'rgba(139, 146, 163, 0.25)';
+      ctx2d.fillRect(0, mid - dpr, w, dpr * 2);
+    }
+
+    // Playhead
+    const px = progress * w;
+    ctx2d.fillStyle = '#f59e0b';
+    ctx2d.fillRect(px - dpr, 0, dpr * 2, h);
+  }
+}
+
+function updateWaveformPlayheads() {
+  if (getAudioTracks().length > 0) drawAllStemWaveforms();
+}
+
+function renderLyricsPanel() {
+  if (!el.lyricsList) return;
+  const off = Number(state.song?.lyrics?.offsetSec) || 0;
+  el.lrcOffsetReadout.textContent = `${off >= 0 ? '+' : ''}${off.toFixed(1)}s`;
+  el.lyricsList.innerHTML = '';
+
+  if (!state.lyricLines || state.lyricLines.length === 0) {
+    el.lyricsCountLabel.textContent = '暂无歌词';
+    el.lyricsList.innerHTML = `
+      <div class="lrc-empty">
+        当前歌曲还没有挂载 <code>.lrc</code> 歌词。<br/>
+        点击顶部 <strong>导入歌词</strong> 或下方按钮即可粘贴/导入 <code>.lrc</code> / <code>.srt</code>。
+      </div>
+    `;
+    return;
+  }
+
+  el.lyricsCountLabel.textContent = `已载入 ${state.lyricLines.length} 句同步歌词`;
+  state.lyricLines.forEach((line, idx) => {
+    const row = document.createElement('div');
+    row.className = 'lrc-row';
+    row.dataset.lrcIdx = String(idx);
+    row.innerHTML = `
+      <span class="lrc-ts">${formatClock(line.time)}</span>
+      <div class="lrc-text" data-lrc-text="${idx}"></div>
+    `;
+    row.querySelector('[data-lrc-text]').textContent = line.text;
+    row.addEventListener('click', () => {
+      const target = Math.max(0, line.time + (Number(state.song?.lyrics?.offsetSec) || 0) + 0.02);
+      player.seekToSec(target);
+      if (!player.playing) player.start();
+    });
+    el.lyricsList.appendChild(row);
+  });
+  state.activeLyricIdx = -1;
+  updateLiveLyricsHighlight(state.currentSec);
+}
+
+function buildKaraokeLineHtml(line, sec, offsetSec) {
+  const t = sec - offsetSec;
+  if (Array.isArray(line.words) && line.words.length > 0) {
+    return line.words.map((w, idx) => {
+      const nextT = idx < line.words.length - 1 ? line.words[idx + 1].time : line.end;
+      const cls = t >= nextT ? 'sung' : t >= w.time ? 'now' : 'next';
+      const safe = w.word.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return `<span class="lrc-word ${cls}">${safe}</span>`;
+    }).join(' ');
+  }
+  const span = Math.max(0.4, (line.end || line.time + 4.5) - line.time);
+  const ratio = Math.max(0, Math.min(1, (t - line.time) / span));
+  const words = line.text.split(/\s+/).filter(Boolean);
+  const act = Math.min(words.length - 1, Math.floor(ratio * words.length));
+  return words.map((w, idx) => {
+    const cls = idx < act ? 'sung' : idx === act ? 'now' : 'next';
+    const safe = w.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return `<span class="lrc-word ${cls}">${safe}</span>`;
+  }).join(' ');
+}
+
+function updateLiveLyricsHighlight(sec) {
+  if (!state.lyricsOpen || state.lyricLines.length === 0) return;
+  const off = Number(state.song?.lyrics?.offsetSec) || 0;
+  const idx = getActiveLyricIndex(state.lyricLines, sec, off);
+
+  if (idx !== state.activeLyricIdx) {
+    if (state.activeLyricIdx >= 0) {
+      const prevRow = el.lyricsList.querySelector(`.lrc-row[data-lrc-idx="${state.activeLyricIdx}"]`);
+      if (prevRow) {
+        prevRow.classList.remove('active');
+        const pt = prevRow.querySelector('[data-lrc-text]');
+        if (pt && state.lyricLines[state.activeLyricIdx]) pt.textContent = state.lyricLines[state.activeLyricIdx].text;
+      }
+    }
+    state.activeLyricIdx = idx;
+    if (idx >= 0) {
+      const curRow = el.lyricsList.querySelector(`.lrc-row[data-lrc-idx="${idx}"]`);
+      if (curRow) {
+        curRow.classList.add('active');
+        curRow.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    }
+  }
+
+  if (idx >= 0 && state.lyricLines[idx]) {
+    const curText = el.lyricsList.querySelector(`[data-lrc-text="${idx}"]`);
+    if (curText) curText.innerHTML = buildKaraokeLineHtml(state.lyricLines[idx], sec, off);
+  }
+}
+
+function nudgeLyricOffset(delta) {
+  if (!state.song) return;
+  if (!state.song.lyrics) state.song.lyrics = { offsetSec: 0 };
+  const next = Number(((Number(state.song.lyrics.offsetSec) || 0) + delta).toFixed(2));
+  state.song.lyrics.offsetSec = next;
+  el.lrcOffsetReadout.textContent = `${next >= 0 ? '+' : ''}${next.toFixed(1)}s`;
+  markDirty();
+  updateLiveLyricsHighlight(state.currentSec);
+}
+
+function openLrcModal() {
+  const defaultTxt = state.lyricRawText || (state.lyricLines.length > 0 ? formatLrc(state.lyricLines) : '');
+  el.lrcModalTextarea.value = defaultTxt;
+  el.lrcModal.classList.remove('hidden');
+}
+
+async function applyLrcFromModal() {
+  const raw = el.lrcModalTextarea.value.trim();
+  if (!raw) {
+    showBanner('歌词内容不能为空', 'error', 3500);
+    return;
+  }
+  const parsed = parseLrc(raw);
+  if (parsed.lines.length === 0) {
+    showBanner('未识别到有效时间戳（支持 [mm:ss.xx] LRC 或 SRT 字幕格式）', 'error', 4500);
+    return;
+  }
+  const normalizedLrc = raw.includes('-->') ? formatLrc(parsed.lines, { ti: state.song?.title || '' }) : raw;
+  const slug = state.currentSlug || sanitizeSlug(state.song?.title || 'track');
+  try {
+    const res = await fetch(`/api/lyrics/${encodeURIComponent(slug)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      body: normalizedLrc
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `保存失败 (${res.status})`);
+    if (!state.song.lyrics) state.song.lyrics = {};
+    state.song.lyrics.src = data.src;
+    delete state.song.lyrics.content;
+    state.lyricRawText = normalizedLrc;
+    state.lyricLines = parsed.lines;
+    state.lyricsOpen = true;
+    syncRightPanelClasses();
+    markDirty();
+    renderLyricsPanel();
+    el.lrcModal.classList.add('hidden');
+    showBanner(`已导入并保存 ${parsed.lines.length} 句同步歌词 -> ${data.src}`, 'info');
+  } catch (err) {
+    showBanner(`歌词保存失败: ${err.message}`, 'error', 5000);
+  }
+}
+
 // ── Compile WAV & Export MIDI ──────────────────────────────────────────────
 
 async function handleCompileWav() {
@@ -1999,24 +2479,36 @@ async function handleCompileWav() {
     return;
   }
 
+  const quality = el.qualitySelect?.value || 'standard';
+  const bitDepth = quality === 'standard' ? 16 : 24;
+
   el.compileModal.classList.remove('hidden');
   el.compileResult.classList.add('hidden');
   el.compileProgressBar.style.width = '5%';
-  el.compileStatusText.textContent = '准备离线渲染...';
+  el.compileStatusText.textContent = quality === 'master192'
+    ? '准备离线渲染 192 kHz / 24-bit 超清母带...'
+    : quality === 'hires'
+      ? '准备离线渲染 96 kHz / 24-bit Hi-Res 母带...'
+      : '准备离线渲染 48 kHz / 16-bit 标准母带...';
   el.btnCompile.disabled = true;
 
   try {
     const compiled = await renderSongOffline(state.song, {
       sampleRate: 48000,
+      bitDepth,
       onProgress: (ratio, msg) => {
-        el.compileProgressBar.style.width = `${Math.round(ratio * 100)}%`;
+        el.compileProgressBar.style.width = `${Math.round(ratio * 85)}%`;
         el.compileStatusText.textContent = msg;
       }
     });
 
-    el.compileStatusText.textContent = '正在写入磁盘 exports/ 并生成 320k MP3...';
+    el.compileStatusText.textContent = quality === 'master192'
+      ? '正在执行 192 kHz / 24-bit 高精度母带重采样与 FLAC 无损封装（~200MB，请稍候约 8-15 秒）...'
+      : quality === 'hires'
+        ? '正在封装 96 kHz / 24-bit Hi-Res WAV & FLAC...'
+        : '正在写入磁盘 exports/ 并生成 320k MP3...';
     const slug = state.currentSlug || sanitizeSlug(state.song.title);
-    const url = `/api/export/wav?slug=${encodeURIComponent(slug)}&mp3=1&peakDb=${compiled.stats.peakDb}&rmsDb=${compiled.stats.rmsDb}&durationSec=${compiled.durationSec}`;
+    const url = `/api/export/wav?slug=${encodeURIComponent(slug)}&mp3=1&quality=${encodeURIComponent(quality)}&peakDb=${compiled.stats.peakDb}&rmsDb=${compiled.stats.rmsDb}&durationSec=${compiled.durationSec}`;
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
@@ -2026,23 +2518,27 @@ async function handleCompileWav() {
     if (!res.ok) throw new Error(data.error || `导出失败 (${res.status})`);
 
     el.compileProgressBar.style.width = '100%';
-    el.compileStatusText.textContent = '编译完成 — 可直接试听或下载';
+    el.compileStatusText.textContent = `编译完成（${data.masterSpec || '48 kHz WAV'}）— 可直接试听或下载`;
     el.compileResult.classList.remove('hidden');
 
     el.compileStats.innerHTML = `
-      <div class="stat-tile"><div class="stat-tile-k">时长 / 采样率</div><div class="stat-tile-v">${formatDuration(compiled.durationSec)} · 48kHz</div></div>
+      <div class="stat-tile"><div class="stat-tile-k">规格 / 时长</div><div class="stat-tile-v">${formatDuration(compiled.durationSec)} · ${quality === 'master192' ? '192k/24b' : quality === 'hires' ? '96k/24b' : '48k/16b'}</div></div>
       <div class="stat-tile"><div class="stat-tile-k">峰值 Peak</div><div class="stat-tile-v">${compiled.stats.peakDb} dBFS</div></div>
       <div class="stat-tile"><div class="stat-tile-k">响度 RMS</div><div class="stat-tile-v">${compiled.stats.rmsDb} dBFS</div></div>
     `;
 
-    el.compileAudio.src = `${data.wavUrl}?t=${Date.now()}`;
+    el.compileAudio.src = `${(data.mp3Url || data.wavUrl)}?t=${Date.now()}`;
     el.compileLinks.innerHTML = `
       <a class="btn btn-primary" href="${data.wavUrl}" download="${data.wavFile}">下载 WAV (${(data.wavBytes / 1024 / 1024).toFixed(1)} MB)</a>
+      ${data.flacUrl ? `<a class="btn btn-teal" href="${data.flacUrl}" download="${data.flacFile}">下载 24-bit FLAC (${(data.flacBytes / 1024 / 1024).toFixed(1)} MB)</a>` : ''}
       ${data.mp3Url ? `<a class="btn btn-secondary" href="${data.mp3Url}" download="${data.mp3File}">下载 MP3 320k (${(data.mp3Bytes / 1024 / 1024).toFixed(1)} MB)</a>` : ''}
+      ${data.lrcUrl ? `<a class="btn btn-ghost" href="${data.lrcUrl}" download="${data.lrcFile}">下载同步歌词 (.lrc)</a>` : ''}
     `;
 
-    const paths = [`WAV: ${data.wavPath}`];
-    if (data.mp3Path) paths.push(`MP3: ${data.mp3Path}`);
+    const paths = [`WAV:  ${data.wavPath} (${(data.wavBytes / 1024 / 1024).toFixed(1)} MB)`];
+    if (data.flacPath) paths.push(`FLAC: ${data.flacPath} (${(data.flacBytes / 1024 / 1024).toFixed(1)} MB)`);
+    if (data.mp3Path) paths.push(`MP3:  ${data.mp3Path}`);
+    if (data.lrcPath) paths.push(`LRC:  ${data.lrcPath}`);
     el.compilePaths.textContent = paths.join('\n');
   } catch (err) {
     el.compileStatusText.textContent = `编译失败: ${err.message}`;
@@ -2087,6 +2583,41 @@ el.btnPlay.addEventListener('click', () => {
   if (player.playing) player.stop(false);
   else player.start();
 });
+
+el.btnSoloVocal.addEventListener('click', () => {
+  const vocal = findAudioTrack('vocals');
+  if (!vocal) return;
+  const isOnlyVocal = Boolean(vocal.solo) && getAudioTracks().every((t) => t.id === 'vocals' || !t.solo);
+  const nextSolo = !isOnlyVocal;
+  for (const t of getAudioTracks()) t.solo = t.id === 'vocals' ? nextSolo : false;
+  for (const id of TRACK_IDS) if (state.song?.tracks?.[id]) state.song.tracks[id].solo = false;
+  markDirty();
+  renderMixer();
+  drawAllStemWaveforms();
+  updateSoloVocalButton();
+});
+
+el.btnToggleLyrics.addEventListener('click', () => {
+  state.lyricsOpen = !state.lyricsOpen;
+  syncRightPanelClasses();
+  if (state.lyricsOpen) renderLyricsPanel();
+  drawAllStemWaveforms();
+});
+
+el.btnImportLrc.addEventListener('click', openLrcModal);
+el.btnEditLrcInline.addEventListener('click', openLrcModal);
+el.btnCloseLrcModal.addEventListener('click', () => el.lrcModal.classList.add('hidden'));
+el.btnLrcCancel.addEventListener('click', () => el.lrcModal.classList.add('hidden'));
+el.btnLrcApply.addEventListener('click', applyLrcFromModal);
+el.btnLrcMinus.addEventListener('click', () => nudgeLyricOffset(-0.1));
+el.btnLrcPlus.addEventListener('click', () => nudgeLyricOffset(0.1));
+el.lrcFileInput.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  el.lrcModalTextarea.value = await file.text();
+  e.target.value = '';
+});
+window.addEventListener('resize', () => drawAllStemWaveforms());
 
 el.btnLoopSec.addEventListener('click', () => {
   if (state.loopSectionIndex === null) {
@@ -2177,8 +2708,9 @@ el.btnAutoAdd.addEventListener('click', () => {
   if (!state.song) return;
   if (!Array.isArray(state.song.automation)) state.song.automation = [];
   const trId = state.selectedTrack;
+  const targetObj = findAudioTrack(trId) || state.song.tracks[trId];
   const paramChoice = prompt(
-    `为 ${state.song.tracks[trId]?.label || trId} 新增自动化参数 (cutoff / resonance / reverb / delay / gain):`,
+    `为 ${targetObj?.label || trId} 新增自动化参数 (cutoff / resonance / reverb / delay / gain):`,
     trId === 'kick' || trId === 'drums' ? 'reverb' : 'cutoff'
   );
   if (!paramChoice) return;
@@ -2190,8 +2722,8 @@ el.btnAutoAdd.addEventListener('click', () => {
   }
   const totalBars = Math.max(4, computeTotalBars(state.song));
   const curVal = param === 'cutoff' || param === 'resonance'
-    ? (state.song.tracks[trId]?.synth?.[param] ?? (meta.min + meta.max) * 0.4)
-    : (state.song.tracks[trId]?.[param] ?? 0.5);
+    ? (targetObj?.synth?.[param] ?? targetObj?.[param] ?? (meta.min + meta.max) * 0.4)
+    : (targetObj?.[param] ?? 0.5);
   const clamped = Math.max(meta.min, Math.min(meta.max, curVal));
   const newLane = {
     id: `${trId}-${param}-${Date.now().toString(36)}`,

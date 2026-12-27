@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>OpenEdmStudio — 配置驱动电音工作站</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%23111215'/><text x='16' y='22' text-anchor='middle' font-size='18' fill='%23f59e0b'>%E2%99%AA</text></svg>" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -20,11 +21,13 @@
         <button id="btn-play" class="btn btn-transport" title="播放 / 停止 (Space)">
           <span id="play-icon">▶</span> <span id="play-label">播放</span>
         </button>
+        <button id="btn-solo-vocal" class="btn btn-teal hidden" title="一键仅听女声干声清唱">仅听女声清唱</button>
         <button id="btn-loop-sec" class="btn btn-ghost" title="锁定循环当前段落">循环段落: 关</button>
 
         <div class="readout-box">
           <span class="readout-label">位置</span>
           <span id="pos-readout" class="mono-val">01.01</span>
+          <span id="time-readout" class="mono-muted">00:00.0</span>
           <span id="sec-readout" class="sec-pill">Intro</span>
         </div>
 
@@ -50,7 +53,14 @@
         <button id="btn-save" class="btn btn-secondary" title="保存配置到磁盘 (⌘S)">保存配置</button>
         <button id="btn-save-as" class="btn btn-ghost" title="另存为新的配置文件">另存为</button>
         <button id="btn-midi" class="btn btn-secondary" title="导出多轨 MIDI (.mid)">导出 MIDI</button>
-        <button id="btn-compile" class="btn btn-primary" title="离线编译 48kHz WAV 与 MP3">编译 WAV</button>
+        <select id="quality-select" class="select-input select-xs" title="选择离线导出母带音质规格">
+          <option value="standard">标准 48k/16bit</option>
+          <option value="hires">Hi-Res 96k/24bit</option>
+          <option value="master192">超清母带 192k/24bit (~200M)</option>
+        </select>
+        <button id="btn-compile" class="btn btn-primary" title="离线编译导出无损母带音频">编译导出</button>
+        <button id="btn-import-lrc" class="btn btn-ghost" title="导入或编辑 .lrc / .srt 歌词">导入歌词</button>
+        <button id="btn-toggle-lyrics" class="btn btn-ghost" title="展开/收起右侧实时歌词栏">歌词栏</button>
         <button id="btn-toggle-json" class="btn btn-ghost" title="展开/收起 JSON 配置文件面板">JSON</button>
       </div>
     </header>
@@ -105,8 +115,21 @@
         </div>
       </aside>
 
-      <!-- Center: Selected Track Synth Controls + Pattern Sequencer -->
+      <!-- Center: Multi-Track Stems Waveforms + Channel Inspector + Pattern Sequencer -->
       <section class="editor-column">
+        <div class="panel waveform-panel hidden" id="waveform-panel">
+          <div class="panel-head">
+            <div class="panel-title-wrap">
+              <span class="panel-title">多轨音频波形 (Audio Stems)</span>
+              <span id="stem-load-status" class="mono-muted">点击波形任意位置即刻跳播</span>
+            </div>
+            <div class="panel-head-right">
+              <span class="tag-muted">48 kHz 无损分轨 · 与合成器同步混音</span>
+            </div>
+          </div>
+          <div id="waveform-lanes" class="waveform-lanes"></div>
+        </div>
+
         <div class="panel synth-panel">
           <div class="panel-head">
             <div class="panel-title-wrap">
@@ -140,6 +163,26 @@
         </div>
       </section>
 
+      <!-- Right (Variant B): Real-Time Scrolling .lrc Lyrics Panel -->
+      <aside class="panel lyrics-panel hidden" id="lyrics-panel">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <span class="panel-title">实时歌词 (.lrc)</span>
+            <span class="lrc-pill">点句跳播</span>
+          </div>
+          <div class="lrc-offset-ctrl" title="微调整首歌词时间轴偏移">
+            <button id="btn-lrc-minus" class="btn btn-xs btn-ghost">-0.1s</button>
+            <span id="lrc-offset-readout" class="mono-muted">0.0s</span>
+            <button id="btn-lrc-plus" class="btn btn-xs btn-ghost">+0.1s</button>
+          </div>
+        </div>
+        <div id="lyrics-list" class="lyrics-list"></div>
+        <div class="lyrics-footer">
+          <span id="lyrics-count-label" class="mono-muted">暂无歌词</span>
+          <button id="btn-edit-lrc-inline" class="btn btn-xs btn-ghost">导入 / 编辑 .lrc</button>
+        </div>
+      </aside>
+
       <!-- Right (Collapsible): Raw JSON Config Editor -->
       <aside class="panel json-panel hidden" id="json-panel">
         <div class="panel-head">
@@ -172,6 +215,31 @@
         <audio id="compile-audio" controls class="compile-audio"></audio>
         <div class="compile-links" id="compile-links"></div>
         <div class="compile-paths mono-muted" id="compile-paths"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- LRC Import / Edit Modal -->
+  <div id="lrc-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card lrc-modal-card">
+      <div class="modal-head">
+        <span class="panel-title">导入 / 编辑歌词（支持 .lrc 逐行/逐字 &amp; .srt 自动转换）</span>
+        <button id="btn-close-lrc-modal" class="btn btn-xs btn-ghost">关闭</button>
+      </div>
+      <div class="lrc-modal-body">
+        <div class="lrc-upload-row">
+          <label class="btn btn-xs btn-secondary" for="lrc-file-input">从本地选择 .lrc / .srt 文件</label>
+          <input id="lrc-file-input" type="file" accept=".lrc,.srt,.txt" class="hidden" />
+          <span class="mono-muted">或在下方直接粘贴/修改 LRC 内容</span>
+        </div>
+        <textarea id="lrc-modal-textarea" class="json-textarea lrc-textarea" spellcheck="false" placeholder="[00:14.20]Midnight glass on the edge of the sky"></textarea>
+        <div class="lrc-modal-actions">
+          <span id="lrc-modal-hint" class="mono-muted">保存后同步写入 stems/&lt;slug&gt;/lyrics.lrc 并随 ⌘S 关联到当前歌曲</span>
+          <div class="topbar-group">
+            <button id="btn-lrc-cancel" class="btn btn-xs btn-ghost">取消</button>
+            <button id="btn-lrc-apply" class="btn btn-xs btn-primary">应用并保存歌词</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>

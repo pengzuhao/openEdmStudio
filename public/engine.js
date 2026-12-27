@@ -3,8 +3,66 @@
 // real-time playback (AudioContext) and 48kHz offline WAV compilation (OfflineAudioContext)
 // sound identical and render a full track in ~1-2 seconds.
 
-import { noteToFreq, computeTotalBars, TRACK_IDS, evaluateAutomation } from '/lib/schema.mjs';
-import { encodeWavFromChannels, analyzeAudioStats } from '/lib/wav.mjs';
+import { noteToFreq, computeTotalBars, computeSongDurationSec, TRACK_IDS, evaluateAutomation } from '/lib/schema.mjs';
+import { encodeWavFromChannels, encodeWav24FromChannels, analyzeAudioStats } from '/lib/wav.mjs';
+
+const STEM_ARRAYBUF_CACHE = new Map();
+const STEM_PEAKS_CACHE = new Map();
+
+export function computeBufferPeaks(audioBuffer, numBars = 240) {
+  const ch0 = audioBuffer.getChannelData(0);
+  const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
+  const len = ch0.length;
+  const step = Math.max(1, Math.floor(len / numBars));
+  const peaks = new Float32Array(numBars);
+  let maxVal = 0.001;
+  for (let i = 0; i < numBars; i++) {
+    const start = i * step;
+    const end = Math.min(len, start + step);
+    let p = 0;
+    const stride = Math.max(1, Math.floor((end - start) / 48));
+    for (let j = start; j < end; j += stride) {
+      const a = Math.max(Math.abs(ch0[j]), Math.abs(ch1[j]));
+      if (a > p) p = a;
+    }
+    peaks[i] = p;
+    if (p > maxVal) maxVal = p;
+  }
+  const scale = maxVal > 0.15 ? 1 / maxVal : 1;
+  for (let i = 0; i < numBars; i++) {
+    peaks[i] = Math.min(1, peaks[i] * scale);
+  }
+  return peaks;
+}
+
+export async function decodeSongStems(ctx, song, { onProgress } = {}) {
+  const audioTracks = Array.isArray(song?.audioTracks) ? song.audioTracks : [];
+  const decoded = new Map();
+  if (audioTracks.length === 0) return decoded;
+
+  for (let i = 0; i < audioTracks.length; i++) {
+    const at = audioTracks[i];
+    if (!at?.src) continue;
+    onProgress?.(0.05 + (i / audioTracks.length) * 0.25, `正在解码音轨: ${at.label || at.id}...`);
+    let rawBuf = STEM_ARRAYBUF_CACHE.get(at.src);
+    if (!rawBuf) {
+      const res = await fetch(at.src);
+      if (!res.ok) throw new Error(`音频轨加载失败 (${at.src}): HTTP ${res.status}`);
+      rawBuf = await res.arrayBuffer();
+      STEM_ARRAYBUF_CACHE.set(at.src, rawBuf);
+    }
+    const audioBuf = await ctx.decodeAudioData(rawBuf.slice(0));
+    decoded.set(at.id, audioBuf);
+    if (!STEM_PEAKS_CACHE.has(at.src)) {
+      STEM_PEAKS_CACHE.set(at.src, computeBufferPeaks(audioBuf, 260));
+    }
+  }
+  return decoded;
+}
+
+export function getCachedStemPeaks(src) {
+  return STEM_PEAKS_CACHE.get(src) || null;
+}
 
 const EPS = 0.0001;
 
@@ -18,6 +76,11 @@ function makeSaturationCurve(amount = 0.25) {
   if (SAT_CURVE_CACHE.has(key)) return SAT_CURVE_CACHE.get(key);
   const n = 512;
   const curve = new Float32Array(n);
+  if (key === 0) {
+    for (let i = 0; i < n; i++) curve[i] = (i * 2) / (n - 1) - 1;
+    SAT_CURVE_CACHE.set(key, curve);
+    return curve;
+  }
   // Unity-gain soft clipper: preserves dynamics near 0 and warmly rounds peaks
   const k = 1 + (key / 100) * 3.2;
   const gainComp = 1 / (1 + (key / 100) * 1.35);
@@ -44,8 +107,8 @@ function createNoiseBuffer(ctx, durationSec = 4.0) {
   return buf;
 }
 
-// Procedural lush dark stereo hall impulse response (silky, non-metallic tail)
-function createHallImpulse(ctx, seconds = 2.6, decay = 2.6) {
+// Procedural lush stereo cathedral/concert hall impulse response (silky, airy, non-metallic)
+function createHallImpulse(ctx, seconds = 3.2, decay = 2.4) {
   const sr = ctx.sampleRate;
   const len = Math.floor(sr * seconds);
   const buf = ctx.createBuffer(2, len, sr);
@@ -54,20 +117,35 @@ function createHallImpulse(ctx, seconds = 2.6, decay = 2.6) {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 1073741823.5 - 1;
   };
+  // Stereo decorrelated concert-hall early reflection tap times (ms)
+  const erTaps = [
+    [11, 0.52], [19, -0.44], [27, 0.38], [39, -0.33], [53, 0.28], [71, -0.22]
+  ];
 
   for (let ch = 0; ch < 2; ch++) {
     const out = buf.getChannelData(ch);
     let lp = 0;
     let lp2 = 0;
+    const chOffset = ch === 0 ? 0 : 3.5;
     for (let i = 0; i < len; i++) {
       const t = i / len;
-      const env = Math.pow(1 - t, decay);
-      const coeff = 0.28 * (1 - t * 0.72) + 0.04;
+      // Smooth fade-in over first 18ms for silky bloom + exponential hall decay
+      const attack = Math.min(1, i / (sr * 0.018));
+      const env = Math.pow(1 - t, decay) * attack;
+      // Airy bright start gently warming over the tail
+      const coeff = 0.42 * (1 - t * 0.68) + 0.06;
       const white = rand();
       lp += coeff * (white - lp);
-      lp2 += coeff * 0.85 * (lp - lp2);
-      const earlyBoost = i < sr * 0.045 && i % (ch === 0 ? 197 : 229) < 2 ? 0.55 : 0;
-      out[i] = (lp2 * 1.45 + earlyBoost * white) * env;
+      lp2 += coeff * 0.9 * (lp - lp2);
+      out[i] = lp2 * 1.38 * env;
+    }
+    for (const [ms, amp] of erTaps) {
+      const idx = Math.floor(((ms + chOffset) / 1000) * sr);
+      if (idx > 0 && idx < len - 2) {
+        const sign = ch === 0 ? 1 : -1;
+        out[idx] += amp * sign * 0.35;
+        out[idx + 1] += amp * sign * 0.18;
+      }
     }
   }
   return buf;
@@ -468,32 +546,34 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
   const bpm = song.bpm || 126;
   const beatSec = 60 / bpm;
   const masterCfg = song.master || {};
+  const isStemProject = Array.isArray(song.audioTracks) && song.audioTracks.length > 0;
 
   // Master Bus: Sum -> Sub-HPF -> Analog Warmth -> Glue Comp -> Limiter -> Gain -> Dest
+  // Pre-mastered multi-stem projects get transparent wide-dynamic mastering headroom.
   const masterSum = ctx.createGain();
-  masterSum.gain.value = 0.52;
+  masterSum.gain.value = isStemProject ? 0.84 : 0.52;
 
   const masterHp = ctx.createBiquadFilter();
   masterHp.type = 'highpass';
-  masterHp.frequency.value = 28;
+  masterHp.frequency.value = isStemProject ? 24 : 28;
   masterHp.Q.value = 0.7;
 
   const masterDrive = ctx.createWaveShaper();
-  masterDrive.curve = makeSaturationCurve(masterCfg.drive ?? 0.14);
+  masterDrive.curve = makeSaturationCurve(masterCfg.drive ?? (isStemProject ? 0 : 0.14));
   masterDrive.oversample = '2x';
 
   const masterComp = ctx.createDynamicsCompressor();
-  masterComp.threshold.value = -14;
-  masterComp.knee.value = 12;
-  masterComp.ratio.value = 2.4;
-  masterComp.attack.value = 0.012;
-  masterComp.release.value = 0.16;
+  masterComp.threshold.value = isStemProject ? -8 : -14;
+  masterComp.knee.value = isStemProject ? 18 : 12;
+  masterComp.ratio.value = isStemProject ? 1.45 : 2.4;
+  masterComp.attack.value = isStemProject ? 0.025 : 0.012;
+  masterComp.release.value = isStemProject ? 0.22 : 0.16;
 
   const masterLimiter = ctx.createDynamicsCompressor();
-  masterLimiter.threshold.value = -1.5;
-  masterLimiter.knee.value = 1.0;
-  masterLimiter.ratio.value = 14;
-  masterLimiter.attack.value = 0.003;
+  masterLimiter.threshold.value = isStemProject ? -1.0 : -1.5;
+  masterLimiter.knee.value = isStemProject ? 2.0 : 1.0;
+  masterLimiter.ratio.value = isStemProject ? 12 : 14;
+  masterLimiter.attack.value = isStemProject ? 0.002 : 0.003;
   masterLimiter.release.value = 0.075;
 
   const masterGain = ctx.createGain();
@@ -516,21 +596,21 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
     masterGain.connect(ctx.destination);
   }
 
-  // Global Dark Hall Reverb Send Bus
+  // Global Concert/Cathedral Hall Reverb Send Bus
   const reverbInput = ctx.createGain();
   const reverbPreDelay = ctx.createDelay(0.2);
-  reverbPreDelay.delayTime.value = 0.022;
+  reverbPreDelay.delayTime.value = isStemProject ? 0.032 : 0.022;
 
   const reverbHp = ctx.createBiquadFilter();
   reverbHp.type = 'highpass';
-  reverbHp.frequency.value = 175;
+  reverbHp.frequency.value = 160;
 
   const reverbLp = ctx.createBiquadFilter();
   reverbLp.type = 'lowpass';
-  reverbLp.frequency.value = 5200;
+  reverbLp.frequency.value = isStemProject ? 9200 : 5200;
 
   const convolver = ctx.createConvolver();
-  convolver.buffer = createHallImpulse(ctx, clamp(masterCfg.reverbDecay ?? 2.0, 1.0, 2.8), 2.5);
+  convolver.buffer = createHallImpulse(ctx, clamp(masterCfg.reverbDecay ?? (isStemProject ? 3.2 : 2.0), 1.0, 4.0), 2.35);
 
   const reverbReturn = ctx.createGain();
   reverbReturn.gain.value = clamp(masterCfg.reverbReturn ?? 0.62, 0, 1.5);
@@ -648,6 +728,73 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
     channels[id] = { input, eqHp, eqLow, eqMid, eqHigh, sidechainGain, fader, panner, reverbSend, delaySend };
   }
 
+  // Per-AudioTrack (Vocal & Stem) Channel Strips with Lowpass + 3-Band EQ + Sidechain + Sends
+  const audioChannels = {};
+  const audioTracksList = Array.isArray(song.audioTracks) ? song.audioTracks : [];
+  for (const at of audioTracksList) {
+    if (!at?.id) continue;
+    const eq = at.eq || {};
+    const input = ctx.createGain();
+
+    const lpFilter = ctx.createBiquadFilter();
+    lpFilter.type = 'lowpass';
+    const rawCut = clamp(at.cutoff ?? 20000, 200, 20000);
+    lpFilter.frequency.value = rawCut >= 19500 ? Math.min(22000, ctx.sampleRate * 0.46) : rawCut;
+    lpFilter.Q.value = clamp(at.resonance ?? 0.7, 0.5, 10);
+
+    const eqHp = ctx.createBiquadFilter();
+    eqHp.type = 'highpass';
+    eqHp.frequency.value = clamp(eq.lowCut ?? (at.id === 'vocals' ? 110 : 28), 20, 1200);
+    eqHp.Q.value = 0.72;
+
+    const eqLow = ctx.createBiquadFilter();
+    eqLow.type = 'lowshelf';
+    eqLow.frequency.value = 120;
+    eqLow.gain.value = clamp(eq.low ?? 0, -12, 12);
+
+    const eqMid = ctx.createBiquadFilter();
+    eqMid.type = 'peaking';
+    eqMid.frequency.value = at.id === 'vocals' ? 2800 : 1800;
+    eqMid.Q.value = at.id === 'vocals' ? 0.85 : 1.0;
+    eqMid.gain.value = clamp(eq.mid ?? 0, -12, 12);
+
+    const eqHigh = ctx.createBiquadFilter();
+    eqHigh.type = 'highshelf';
+    eqHigh.frequency.value = at.id === 'vocals' ? 6200 : 6800;
+    eqHigh.gain.value = clamp(eq.high ?? 0, -12, 12);
+
+    const sidechainGain = ctx.createGain();
+    sidechainGain.gain.value = 1.0;
+
+    const fader = ctx.createGain();
+    fader.gain.value = clamp(at.gain ?? 0.9, 0, 1.5);
+
+    const panner = ctx.createStereoPanner();
+    panner.pan.value = clamp(at.pan ?? 0, -1, 1);
+
+    const reverbSend = ctx.createGain();
+    reverbSend.gain.value = clamp(at.reverb ?? 0, 0, 1.2);
+
+    const delaySend = ctx.createGain();
+    delaySend.gain.value = clamp(at.delay ?? 0, 0, 1.2);
+
+    input.connect(lpFilter);
+    lpFilter.connect(eqHp);
+    eqHp.connect(eqLow);
+    eqLow.connect(eqMid);
+    eqMid.connect(eqHigh);
+    eqHigh.connect(sidechainGain);
+    sidechainGain.connect(fader);
+    fader.connect(panner);
+    panner.connect(masterSum);
+    fader.connect(reverbSend);
+    reverbSend.connect(reverbInput);
+    fader.connect(delaySend);
+    delaySend.connect(delayInput);
+
+    audioChannels[at.id] = { input, lpFilter, eqHp, eqLow, eqMid, eqHigh, sidechainGain, fader, panner, reverbSend, delaySend };
+  }
+
   // Persistent Instrument Voices (allocated ONCE per graph!)
   const voices = {
     kick: buildKickVoice(ctx, channels.kick.input),
@@ -669,6 +816,7 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
     delayFbL,
     delayFbR,
     channels,
+    audioChannels,
     voices,
     analyser,
     syncFromSong(currentSong, now = ctx.currentTime) {
@@ -685,7 +833,10 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
       delayL.delayTime.setTargetAtTime(dSec, t, 0.04);
       delayR.delayTime.setTargetAtTime(dSec, t, 0.04);
 
-      const anySolo = TRACK_IDS.some((id) => Boolean(currentSong.tracks[id]?.solo));
+      const curAudioTracks = Array.isArray(currentSong.audioTracks) ? currentSong.audioTracks : [];
+      const anySolo = TRACK_IDS.some((id) => Boolean(currentSong.tracks[id]?.solo))
+        || curAudioTracks.some((at) => Boolean(at?.solo));
+
       for (const id of TRACK_IDS) {
         const tr = currentSong.tracks[id] || {};
         const eq = tr.eq || {};
@@ -699,6 +850,23 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
         ch.panner.pan.setTargetAtTime(clamp(tr.pan ?? 0, -1, 1), t, tc);
         ch.reverbSend.gain.setTargetAtTime(audible ? clamp(tr.reverb ?? 0, 0, 1.2) : 0, t, tc);
         ch.delaySend.gain.setTargetAtTime(audible ? clamp(tr.delay ?? 0, 0, 1.2) : 0, t, tc);
+      }
+
+      for (const at of curAudioTracks) {
+        const ch = audioChannels[at.id];
+        if (!ch) continue;
+        const eq = at.eq || {};
+        const audible = !at.muted && (!anySolo || Boolean(at.solo));
+        ch.lpFilter.frequency.setTargetAtTime(clamp(at.cutoff ?? 18000, 200, 20000), t, tc);
+        ch.lpFilter.Q.setTargetAtTime(clamp(at.resonance ?? 0.8, 0.5, 10), t, tc);
+        ch.eqHp.frequency.setTargetAtTime(clamp(eq.lowCut ?? (at.id === 'vocals' ? 110 : 28), 20, 1200), t, tc);
+        ch.eqLow.gain.setTargetAtTime(clamp(eq.low ?? 0, -12, 12), t, tc);
+        ch.eqMid.gain.setTargetAtTime(clamp(eq.mid ?? 0, -12, 12), t, tc);
+        ch.eqHigh.gain.setTargetAtTime(clamp(eq.high ?? 0, -12, 12), t, tc);
+        ch.fader.gain.setTargetAtTime(audible ? clamp(at.gain ?? 0.9, 0, 1.5) : 0, t, tc);
+        ch.panner.pan.setTargetAtTime(clamp(at.pan ?? 0, -1, 1), t, tc);
+        ch.reverbSend.gain.setTargetAtTime(audible ? clamp(at.reverb ?? 0, 0, 1.2) : 0, t, tc);
+        ch.delaySend.gain.setTargetAtTime(audible ? clamp(at.delay ?? 0, 0, 1.2) : 0, t, tc);
       }
     },
     silenceAll(now = ctx.currentTime) {
@@ -725,7 +893,8 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
   };
 
   // Immediate initial channel gain setup (crucial for OfflineAudioContext at t=0)
-  const anySolo = TRACK_IDS.some((id) => Boolean(song.tracks[id]?.solo));
+  const anySolo = TRACK_IDS.some((id) => Boolean(song.tracks[id]?.solo))
+    || audioTracksList.some((at) => Boolean(at?.solo));
   for (const id of TRACK_IDS) {
     const tr = song.tracks[id] || {};
     const ch = channels[id];
@@ -734,43 +903,59 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
     ch.reverbSend.gain.value = audible ? clamp(tr.reverb ?? 0, 0, 1.2) : 0;
     ch.delaySend.gain.value = audible ? clamp(tr.delay ?? 0, 0, 1.2) : 0;
   }
+  for (const at of audioTracksList) {
+    const ch = audioChannels[at.id];
+    if (!ch) continue;
+    const audible = !at.muted && (!anySolo || Boolean(at.solo));
+    ch.fader.gain.value = audible ? clamp(at.gain ?? 0.9, 0, 1.5) : 0;
+    ch.reverbSend.gain.value = audible ? clamp(at.reverb ?? 0, 0, 1.2) : 0;
+    ch.delaySend.gain.value = audible ? clamp(at.delay ?? 0, 0, 1.2) : 0;
+  }
 
   return graph;
 }
 
 // ── Trigger Routines (Sample-Accurate Automation on Persistent Voices) ─────
 
+function applySidechainToGain(g, amount, curve, time, beatSec) {
+  g.cancelScheduledValues(time);
+  g.setValueAtTime(1.0, time);
+
+  if (curve === 'pump') {
+    const floor = Math.max(0.04, 1 - amount * 0.92);
+    g.linearRampToValueAtTime(floor, time + 0.008);
+    g.setValueAtTime(floor, time + beatSec * 0.22);
+    g.exponentialRampToValueAtTime(1.0, time + clamp(beatSec * 0.72, 0.14, 0.52));
+  } else if (curve === 'offbeat') {
+    const floor = Math.max(0.05, 1 - amount * 0.88);
+    g.linearRampToValueAtTime(floor, time + 0.006);
+    g.setValueAtTime(floor, time + beatSec * 0.34);
+    g.exponentialRampToValueAtTime(1.0, time + clamp(beatSec * 0.56, 0.12, 0.42));
+  } else if (curve === 'gentle') {
+    const floor = Math.max(0.18, 1 - amount * 0.62);
+    g.linearRampToValueAtTime(floor, time + 0.014);
+    g.exponentialRampToValueAtTime(1.0, time + clamp(beatSec * 0.5, 0.1, 0.4));
+  } else {
+    const floor = Math.max(0.06, 1 - amount * 0.86);
+    g.linearRampToValueAtTime(floor, time + 0.006);
+    g.exponentialRampToValueAtTime(1.0, time + clamp(beatSec * 0.38, 0.08, 0.32));
+  }
+}
+
 function triggerSidechain(graph, song, time, beatSec) {
   for (const id of ['bass', 'arp', 'pad', 'lead']) {
     const tr = song.tracks[id];
     const amount = clamp(tr?.sidechain ?? 0, 0, 1);
     if (amount <= 0.01) continue;
-    const curve = tr?.sidechainCurve || 'tight';
-    const g = graph.channels[id].sidechainGain.gain;
-
-    g.cancelScheduledValues(time);
-    g.setValueAtTime(1.0, time);
-
-    if (curve === 'pump') {
-      const floor = Math.max(0.04, 1 - amount * 0.92);
-      g.linearRampToValueAtTime(floor, time + 0.008);
-      g.setValueAtTime(floor, time + beatSec * 0.22);
-      g.exponentialRampToValueAtTime(1.0, time + clamp(beatSec * 0.72, 0.14, 0.52));
-    } else if (curve === 'offbeat') {
-      const floor = Math.max(0.05, 1 - amount * 0.88);
-      g.linearRampToValueAtTime(floor, time + 0.006);
-      g.setValueAtTime(floor, time + beatSec * 0.34);
-      g.exponentialRampToValueAtTime(1.0, time + clamp(beatSec * 0.56, 0.12, 0.42));
-    } else if (curve === 'gentle') {
-      const floor = Math.max(0.18, 1 - amount * 0.62);
-      g.linearRampToValueAtTime(floor, time + 0.014);
-      g.exponentialRampToValueAtTime(1.0, time + clamp(beatSec * 0.5, 0.1, 0.4));
-    } else {
-      // 'tight' (default Melodic Techno punch)
-      const floor = Math.max(0.06, 1 - amount * 0.86);
-      g.linearRampToValueAtTime(floor, time + 0.006);
-      g.exponentialRampToValueAtTime(1.0, time + clamp(beatSec * 0.38, 0.08, 0.32));
-    }
+    applySidechainToGain(graph.channels[id].sidechainGain.gain, amount, tr?.sidechainCurve || 'tight', time, beatSec);
+  }
+  const audioTracks = Array.isArray(song.audioTracks) ? song.audioTracks : [];
+  for (const at of audioTracks) {
+    const ch = graph.audioChannels?.[at.id];
+    if (!ch) continue;
+    const amount = clamp(at?.sidechain ?? 0, 0, 1);
+    if (amount <= 0.01) continue;
+    applySidechainToGain(ch.sidechainGain.gain, amount, at?.sidechainCurve || 'pump', time, beatSec);
   }
 }
 
@@ -1116,10 +1301,12 @@ function findSectionForBar(timeline, bar) {
 
 function applyChannelAutomation(graph, song, exactBar, time) {
   if (!Array.isArray(song.automation) || song.automation.length === 0) return;
-  const anySolo = TRACK_IDS.some((id) => Boolean(song.tracks[id]?.solo));
+  const audioTracks = Array.isArray(song.audioTracks) ? song.audioTracks : [];
+  const anySolo = TRACK_IDS.some((id) => Boolean(song.tracks[id]?.solo))
+    || audioTracks.some((at) => Boolean(at?.solo));
+
   for (const lane of song.automation) {
     if (!lane || lane.enabled === false) continue;
-    if (lane.param !== 'gain' && lane.param !== 'reverb' && lane.param !== 'delay') continue;
     const val = evaluateAutomation(song, lane.track, lane.param, exactBar);
     if (val === null) continue;
     if (lane.track === 'master') {
@@ -1128,6 +1315,18 @@ function applyChannelAutomation(graph, song, exactBar, time) {
       else if (lane.param === 'delay') graph.delayReturn.gain.setTargetAtTime(clamp(val, 0, 1.5), time, 0.02);
       continue;
     }
+    const audioCh = graph.audioChannels?.[lane.track];
+    if (audioCh) {
+      const at = audioTracks.find((x) => x.id === lane.track);
+      const audible = at && !at.muted && (!anySolo || Boolean(at.solo));
+      if (lane.param === 'cutoff') audioCh.lpFilter.frequency.setTargetAtTime(clamp(val, 200, 20000), time, 0.02);
+      else if (lane.param === 'resonance') audioCh.lpFilter.Q.setTargetAtTime(clamp(val, 0.5, 10), time, 0.02);
+      else if (lane.param === 'gain') audioCh.fader.gain.setTargetAtTime(audible ? clamp(val, 0, 1.5) : 0, time, 0.02);
+      else if (lane.param === 'reverb') audioCh.reverbSend.gain.setTargetAtTime(audible ? clamp(val, 0, 1.2) : 0, time, 0.02);
+      else if (lane.param === 'delay') audioCh.delaySend.gain.setTargetAtTime(audible ? clamp(val, 0, 1.2) : 0, time, 0.02);
+      continue;
+    }
+    if (lane.param !== 'gain' && lane.param !== 'reverb' && lane.param !== 'delay') continue;
     const tr = song.tracks[lane.track];
     const ch = graph.channels[lane.track];
     if (!tr || !ch) continue;
@@ -1155,15 +1354,20 @@ function scheduleStepEvents(graph, song, sec, barInSection, stepInBar, time, ste
     triggerRiser(graph, time, riserBars * 16 * stepSec);
   }
 
-  // 1. Kick
+  // 1. Kick (plus beat-synced sidechain pulse for stem-based songs)
+  let kickFired = false;
   const kickPatName = sec.tracks.kick;
   if (kickPatName) {
     const pat = song.tracks.kick?.patterns?.[kickPatName];
     const vel = pat?.[stepInBar] || 0;
     if (vel > 0) {
       triggerKick(graph, song, time, vel, beatSec);
+      kickFired = true;
       onHit?.('kick', vel);
     }
+  }
+  if (!kickFired && stepInBar % 4 === 0 && Array.isArray(song.audioTracks) && song.audioTracks.length > 0) {
+    triggerSidechain(graph, song, time, beatSec);
   }
 
   // 2. Drums
@@ -1245,10 +1449,11 @@ function scheduleStepEvents(graph, song, sec, barInSection, stepInBar, time, ste
 // ── Live Real-Time Player ──────────────────────────────────────────────────
 
 export class LivePlayer {
-  constructor({ onStep, onHit, onStateChange } = {}) {
+  constructor({ onStep, onHit, onStateChange, onTime } = {}) {
     this.onStep = onStep;
     this.onHit = onHit;
     this.onStateChange = onStateChange;
+    this.onTime = onTime;
 
     this.ctx = null;
     this.graph = null;
@@ -1260,12 +1465,105 @@ export class LivePlayer {
     this.currentStep = 0;
     this.nextStepTime = 0;
     this.timerId = null;
+    this.rafId = null;
+    this.stemBuffers = new Map();
+    this.activeStemSources = [];
+    this.playStartCtxTime = 0;
+    this.playStartSongSec = 0;
+    this.lastSongKey = '';
+  }
+
+  _barStepToSec(bar, step = 0) {
+    const bpm = clamp(this.song?.bpm || 126, 60, 200);
+    return (bar * 4 + step * 0.25) * (60 / bpm);
+  }
+
+  _secToBarStep(sec) {
+    const bpm = clamp(this.song?.bpm || 126, 60, 200);
+    const totalSteps = Math.max(0, Math.floor((sec * bpm) / 15));
+    const totalBars = Math.max(1, computeTotalBars(this.song));
+    const bar = Math.min(totalBars - 1, Math.floor(totalSteps / 16));
+    const step = totalSteps % 16;
+    return { bar, step };
+  }
+
+  getCurrentTimeSec() {
+    if (!this.song) return 0;
+    if (this.playing && this.ctx) {
+      const elapsed = Math.max(0, this.ctx.currentTime - this.playStartCtxTime);
+      const dur = Math.max(1, computeSongDurationSec(this.song));
+      return Math.min(dur, this.playStartSongSec + elapsed);
+    }
+    return this.playStartSongSec;
+  }
+
+  _stopStemSources() {
+    for (const src of this.activeStemSources) {
+      try { src.stop(); } catch {}
+      try { src.disconnect(); } catch {}
+    }
+    this.activeStemSources = [];
+  }
+
+  _startStemSources(whenCtxTime, songOffsetSec) {
+    this._stopStemSources();
+    if (!this.ctx || !this.graph || !Array.isArray(this.song?.audioTracks)) return;
+    this.playStartCtxTime = whenCtxTime;
+    this.playStartSongSec = Math.max(0, songOffsetSec);
+
+    for (const at of this.song.audioTracks) {
+      const buf = this.stemBuffers.get(at.id);
+      const ch = this.graph.audioChannels?.[at.id];
+      if (!buf || !ch) continue;
+      const trackOffset = Number(at.offsetSec) || 0;
+      const effectiveOffset = songOffsetSec - trackOffset;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ch.input);
+      if (effectiveOffset >= 0) {
+        if (effectiveOffset < buf.duration) {
+          src.start(whenCtxTime, effectiveOffset);
+          this.activeStemSources.push(src);
+        }
+      } else {
+        src.start(whenCtxTime + Math.abs(effectiveOffset), 0);
+        this.activeStemSources.push(src);
+      }
+    }
+  }
+
+  _startRafLoop() {
+    cancelAnimationFrame(this.rafId);
+    const step = () => {
+      if (!this.playing) return;
+      this.onTime?.(this.getCurrentTimeSec());
+      this.rafId = requestAnimationFrame(step);
+    };
+    this.rafId = requestAnimationFrame(step);
+  }
+
+  async preloadStems(song) {
+    const audioTracks = Array.isArray(song?.audioTracks) ? song.audioTracks : [];
+    if (audioTracks.length === 0) return;
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AudioCtx({ sampleRate: 48000 });
+      this.graph = createAudioGraph(this.ctx, song, { enableAnalyser: true });
+    }
+    this.stemBuffers = await decodeSongStems(this.ctx, song);
   }
 
   setSong(song) {
+    const prevTrackSig = this.lastSongKey;
+    const nextTrackSig = (song?.audioTracks || []).map((t) => `${t.id}:${t.src}`).join('|');
     this.song = song;
     this.timeline = buildSectionTimeline(song);
-    if (this.graph && this.ctx) {
+    if (this.ctx && prevTrackSig !== nextTrackSig) {
+      this._stopStemSources();
+      this.graph = createAudioGraph(this.ctx, song, { enableAnalyser: true });
+      this.stemBuffers = new Map();
+      this.lastSongKey = nextTrackSig;
+    } else if (this.graph && this.ctx) {
       this.graph.syncFromSong(song, this.ctx.currentTime);
     }
   }
@@ -1283,18 +1581,34 @@ export class LivePlayer {
   jumpToSection(sectionIndex) {
     const sec = this.timeline[sectionIndex];
     if (!sec) return;
-    this.currentBar = sec.startBar;
-    this.currentStep = 0;
+    this.seekToSec(this._barStepToSec(sec.startBar, 0));
+  }
+
+  seekToSec(targetSec) {
+    if (!this.song) return;
+    const dur = Math.max(1, computeSongDurationSec(this.song));
+    const clamped = Math.max(0, Math.min(dur - 0.05, targetSec));
+    const { bar, step } = this._secToBarStep(clamped);
+    this.currentBar = bar;
+    this.currentStep = step;
+    this.playStartSongSec = clamped;
+    const sec = findSectionForBar(this.timeline, bar);
+
     if (this.playing && this.ctx) {
+      const when = this.ctx.currentTime + 0.04;
       this.graph?.silenceAll(this.ctx.currentTime);
-      this.nextStepTime = this.ctx.currentTime + 0.05;
+      this.nextStepTime = when;
+      this._startStemSources(when, clamped);
     }
-    this.onStep?.({
-      bar: this.currentBar,
-      step: this.currentStep,
-      sectionIndex: sec.index,
-      sectionName: sec.name
-    });
+    this.onTime?.(clamped);
+    if (sec) {
+      this.onStep?.({
+        bar: this.currentBar,
+        step: this.currentStep,
+        sectionIndex: sec.index,
+        sectionName: sec.name
+      });
+    }
   }
 
   async start(fromSectionIndex = null) {
@@ -1303,35 +1617,50 @@ export class LivePlayer {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       this.ctx = new AudioCtx({ sampleRate: 48000 });
       this.graph = createAudioGraph(this.ctx, this.song, { enableAnalyser: true });
+      this.lastSongKey = (this.song.audioTracks || []).map((t) => `${t.id}:${t.src}`).join('|');
     }
     if (this.ctx.state === 'suspended') {
       await this.ctx.resume();
     }
+    if (Array.isArray(this.song.audioTracks) && this.song.audioTracks.length > 0 && this.stemBuffers.size === 0) {
+      this.stemBuffers = await decodeSongStems(this.ctx, this.song);
+    }
     this.graph.syncFromSong(this.song, this.ctx.currentTime);
 
+    let startSec = this.playStartSongSec || 0;
     if (fromSectionIndex !== null && this.timeline[fromSectionIndex]) {
       this.currentBar = this.timeline[fromSectionIndex].startBar;
       this.currentStep = 0;
+      startSec = this._barStepToSec(this.currentBar, 0);
     } else if (this.loopSectionIndex !== null && this.timeline[this.loopSectionIndex]) {
       const sec = this.timeline[this.loopSectionIndex];
       if (this.currentBar < sec.startBar || this.currentBar >= sec.endBar) {
         this.currentBar = sec.startBar;
         this.currentStep = 0;
+        startSec = this._barStepToSec(this.currentBar, 0);
       }
     }
 
+    const when = this.ctx.currentTime + 0.05;
     this.playing = true;
-    this.nextStepTime = this.ctx.currentTime + 0.05;
+    this.nextStepTime = when;
+    this._startStemSources(when, startSec);
     this.onStateChange?.(true);
+    this._startRafLoop();
 
     clearInterval(this.timerId);
     this.timerId = setInterval(() => this._schedulerTick(), 25);
   }
 
   stop(resetPlayhead = false) {
+    if (this.playing && !resetPlayhead) {
+      this.playStartSongSec = this.getCurrentTimeSec();
+    }
     this.playing = false;
     clearInterval(this.timerId);
     this.timerId = null;
+    cancelAnimationFrame(this.rafId);
+    this._stopStemSources();
     if (this.graph && this.ctx) {
       this.graph.silenceAll(this.ctx.currentTime);
     }
@@ -1342,6 +1671,8 @@ export class LivePlayer {
         this.currentBar = 0;
       }
       this.currentStep = 0;
+      this.playStartSongSec = this._barStepToSec(this.currentBar, 0);
+      this.onTime?.(this.playStartSongSec);
     }
     this.onStateChange?.(false);
   }
@@ -1432,9 +1763,15 @@ export class LivePlayer {
           const loopSec = this.timeline[this.loopSectionIndex];
           if (this.currentBar >= loopSec.endBar) {
             this.currentBar = loopSec.startBar;
+            if (this.stemBuffers.size > 0) {
+              this._startStemSources(this.nextStepTime, this._barStepToSec(loopSec.startBar, 0));
+            }
           }
         } else if (this.currentBar >= totalBars) {
           this.currentBar = 0;
+          if (this.stemBuffers.size > 0) {
+            this._startStemSources(this.nextStepTime, 0);
+          }
         }
       }
     }
@@ -1443,7 +1780,7 @@ export class LivePlayer {
 
 // ── Offline High-Speed WAV Compiler (Bit-Identical Graph) ──────────────────
 
-export async function renderSongOffline(song, { sampleRate = 48000, onProgress } = {}) {
+export async function renderSongOffline(song, { sampleRate = 48000, bitDepth = 16, onProgress } = {}) {
   const timeline = buildSectionTimeline(song);
   const totalBars = computeTotalBars(song);
   const bpm = clamp(song.bpm || 126, 60, 200);
@@ -1451,16 +1788,36 @@ export async function renderSongOffline(song, { sampleRate = 48000, onProgress }
   const stepSec = beatSec / 4;
   const swing = clamp(song.swing ?? 0, 0, 0.35);
 
-  const musicDurationSec = totalBars * 16 * stepSec;
-  const tailSec = 3.0;
+  const musicDurationSec = Math.max(totalBars * 16 * stepSec, Number(song.audioDurationSec) || 0);
+  const tailSec = 2.6;
   const totalSec = musicDurationSec + tailSec;
   const totalFrames = Math.ceil(totalSec * sampleRate);
 
-  onProgress?.(0.1, `正在初始化 48kHz 离线音频管线 (${totalBars} 小节)...`);
+  onProgress?.(0.06, `正在初始化 48kHz / ${bitDepth}-bit 离线音频管线 (${totalBars} 小节)...`);
   const offlineCtx = new OfflineAudioContext(2, totalFrames, sampleRate);
   const graph = createAudioGraph(offlineCtx, song, { enableAnalyser: false });
 
-  onProgress?.(0.25, '正在编排音轨事件、自动化曲线与侧链...');
+  // Decode & schedule Audio Stems (Vocals / Drums / Bass / Synth) into the exact same DSP graph
+  const audioTracks = Array.isArray(song.audioTracks) ? song.audioTracks : [];
+  if (audioTracks.length > 0) {
+    const decodedStems = await decodeSongStems(offlineCtx, song, { onProgress });
+    for (const at of audioTracks) {
+      const buf = decodedStems.get(at.id);
+      const ch = graph.audioChannels?.[at.id];
+      if (!buf || !ch) continue;
+      const src = offlineCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ch.input);
+      const off = Number(at.offsetSec) || 0;
+      if (off >= 0) {
+        src.start(0.02 + off, 0);
+      } else {
+        src.start(0.02, Math.min(buf.duration - 0.01, Math.abs(off)));
+      }
+    }
+  }
+
+  onProgress?.(0.32, '正在编排音轨事件、自动化曲线与侧链...');
   let timeCursor = 0.02;
   for (const sec of timeline) {
     for (let b = 0; b < sec.bars; b++) {
@@ -1486,20 +1843,23 @@ export async function renderSongOffline(song, { sampleRate = 48000, onProgress }
   graph.masterGain.gain.setValueAtTime(graph.masterGain.gain.value, Math.max(0.05, totalSec - 0.5));
   graph.masterGain.gain.linearRampToValueAtTime(EPS, totalSec - 0.02);
 
-  onProgress?.(0.45, '正在高速离线编译混音...');
+  onProgress?.(0.48, '正在高速离线编译 32-bit 浮点混音...');
   const rendered = await offlineCtx.startRendering();
 
-  onProgress?.(0.84, '正在编码 16-bit 立体声 WAV 并分析响度...');
+  onProgress?.(0.84, `正在编码 ${bitDepth}-bit 立体声 WAV 并分析响度...`);
   const left = rendered.getChannelData(0);
   const right = rendered.getChannelData(1);
   const stats = analyzeAudioStats(left, right);
-  const wavBytes = encodeWavFromChannels(left, right, sampleRate);
+  const wavBytes = bitDepth === 24
+    ? encodeWav24FromChannels(left, right, sampleRate)
+    : encodeWavFromChannels(left, right, sampleRate);
 
   onProgress?.(1.0, '编译完成');
   return {
     wavBytes,
     stats,
     sampleRate,
+    bitDepth,
     durationSec: Number(totalSec.toFixed(2)),
     totalBars
   };
