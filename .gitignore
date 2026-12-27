@@ -5,7 +5,7 @@ exports/*.mp3
 exports/*.mid
 exports/*.flac
 exports/*.lrc
-stems/
+macos/OpenEdmStudio.app/
 .archify/
 *.tmp
 *.log
