@@ -99,7 +99,7 @@ test('HTTP API supports lyrics save, stems traversal block, and 192kHz/24-bit ma
     const trav = await fetch(`${base}/stems/..%2Fpackage.json`);
     assert.equal(trav.status, 404);
 
-    // 4. Test real 192kHz / 24-bit master WAV + FLAC export (0.2s sine wave)
+    // 4. Test real 192kHz / 24-bit audiophile master FLAC export (0.2s stereo sine wave)
     const frames = 9600; // 0.2s @ 48kHz
     const ch = new Float32Array(frames).map((_, i) => Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.5);
     const wav24 = encodeWav24FromChannels(ch, ch, 48000);
@@ -111,10 +111,12 @@ test('HTTP API supports lyrics save, stems traversal block, and 192kHz/24-bit ma
     assert.equal(expRes.status, 200);
     const expData = await expRes.json();
     assert.equal(expData.quality, 'master192');
-    assert.ok(expData.wavFile.includes('192k-24bit-master.wav'));
-    // 0.2s * 192000 * 6 bytes = 230400 bytes (+ header)
-    assert.ok(expData.wavBytes > 220000, `Expected 192k/24-bit WAV > 220KB, got ${expData.wavBytes}`);
-    assert.ok(expData.flacFile && expData.flacBytes > 1000, 'Expected 24-bit FLAC output');
+    assert.equal(expData.primaryFormat, 'flac');
+    assert.ok(expData.flacFile && expData.flacFile.includes('192k-24bit-master.flac'), `Expected 192k/24-bit FLAC file, got ${expData.flacFile}`);
+    assert.ok(expData.flacBytes > 1000, `Expected valid 24-bit FLAC bytes, got ${expData.flacBytes}`);
+    assert.equal(expData.wavFile, null, 'Primary master192 export should emit FLAC without redundant WAV by default');
+    const flacHead = await fs.readFile(expData.flacPath);
+    assert.equal(flacHead.subarray(0, 4).toString('ascii'), 'fLaC');
   } finally {
     server.close();
     await fs.rm(path.join(ROOT, 'stems', slug), { recursive: true, force: true }).catch(() => {});

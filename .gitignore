@@ -6,6 +6,7 @@ exports/*.mid
 exports/*.flac
 exports/*.lrc
 macos/OpenEdmStudio.app/
+creation/
 .archify/
 *.tmp
 *.log

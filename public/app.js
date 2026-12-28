@@ -2479,17 +2479,17 @@ async function handleCompileWav() {
     return;
   }
 
-  const quality = el.qualitySelect?.value || 'standard';
+  const quality = el.qualitySelect?.value || 'master192';
   const bitDepth = quality === 'standard' ? 16 : 24;
 
   el.compileModal.classList.remove('hidden');
   el.compileResult.classList.add('hidden');
   el.compileProgressBar.style.width = '5%';
   el.compileStatusText.textContent = quality === 'master192'
-    ? '准备离线渲染 192 kHz / 24-bit 超清母带...'
+    ? '准备离线渲染 192 kHz / 24-bit 超清母带 FLAC...'
     : quality === 'hires'
-      ? '准备离线渲染 96 kHz / 24-bit Hi-Res 母带...'
-      : '准备离线渲染 48 kHz / 16-bit 标准母带...';
+      ? '准备离线渲染 96 kHz / 24-bit Hi-Res FLAC...'
+      : '准备离线渲染 48 kHz / 16-bit 标准 WAV...';
   el.btnCompile.disabled = true;
 
   try {
@@ -2503,9 +2503,9 @@ async function handleCompileWav() {
     });
 
     el.compileStatusText.textContent = quality === 'master192'
-      ? '正在执行 192 kHz / 24-bit 高精度母带重采样与 FLAC 无损封装（~200MB，请稍候约 8-15 秒）...'
+      ? '正在执行 192 kHz / 24-bit 空间声场母带精修与 FLAC 无损封装（请稍候约 6-12 秒）...'
       : quality === 'hires'
-        ? '正在封装 96 kHz / 24-bit Hi-Res WAV & FLAC...'
+        ? '正在执行 96 kHz / 24-bit 空间声场精修与 FLAC 封装...'
         : '正在写入磁盘 exports/ 并生成 320k MP3...';
     const slug = state.currentSlug || sanitizeSlug(state.song.title);
     const url = `/api/export/wav?slug=${encodeURIComponent(slug)}&mp3=1&quality=${encodeURIComponent(quality)}&peakDb=${compiled.stats.peakDb}&rmsDb=${compiled.stats.rmsDb}&durationSec=${compiled.durationSec}`;
@@ -2518,25 +2518,35 @@ async function handleCompileWav() {
     if (!res.ok) throw new Error(data.error || `导出失败 (${res.status})`);
 
     el.compileProgressBar.style.width = '100%';
-    el.compileStatusText.textContent = `编译完成（${data.masterSpec || '48 kHz WAV'}）— 可直接试听或下载`;
+    el.compileStatusText.textContent = `编译完成（${data.masterSpec || '192 kHz / 24-bit FLAC'}）— 可直接试听或下载`;
     el.compileResult.classList.remove('hidden');
 
     el.compileStats.innerHTML = `
-      <div class="stat-tile"><div class="stat-tile-k">规格 / 时长</div><div class="stat-tile-v">${formatDuration(compiled.durationSec)} · ${quality === 'master192' ? '192k/24b' : quality === 'hires' ? '96k/24b' : '48k/16b'}</div></div>
+      <div class="stat-tile"><div class="stat-tile-k">规格 / 时长</div><div class="stat-tile-v">${formatDuration(compiled.durationSec)} · ${quality === 'master192' ? '192k/24b FLAC' : quality === 'hires' ? '96k/24b FLAC' : '48k/16b WAV'}</div></div>
       <div class="stat-tile"><div class="stat-tile-k">峰值 Peak</div><div class="stat-tile-v">${compiled.stats.peakDb} dBFS</div></div>
       <div class="stat-tile"><div class="stat-tile-k">响度 RMS</div><div class="stat-tile-v">${compiled.stats.rmsDb} dBFS</div></div>
     `;
 
-    el.compileAudio.src = `${(data.mp3Url || data.wavUrl)}?t=${Date.now()}`;
-    el.compileLinks.innerHTML = `
-      <a class="btn btn-primary" href="${data.wavUrl}" download="${data.wavFile}">下载 WAV (${(data.wavBytes / 1024 / 1024).toFixed(1)} MB)</a>
-      ${data.flacUrl ? `<a class="btn btn-teal" href="${data.flacUrl}" download="${data.flacFile}">下载 24-bit FLAC (${(data.flacBytes / 1024 / 1024).toFixed(1)} MB)</a>` : ''}
-      ${data.mp3Url ? `<a class="btn btn-secondary" href="${data.mp3Url}" download="${data.mp3File}">下载 MP3 320k (${(data.mp3Bytes / 1024 / 1024).toFixed(1)} MB)</a>` : ''}
-      ${data.lrcUrl ? `<a class="btn btn-ghost" href="${data.lrcUrl}" download="${data.lrcFile}">下载同步歌词 (.lrc)</a>` : ''}
-    `;
+    el.compileAudio.src = `${(data.flacUrl || data.mp3Url || data.wavUrl)}?t=${Date.now()}`;
+    const links = [];
+    if (data.flacUrl) {
+      const flacLabel = quality === 'master192' ? '下载超清母带 FLAC 192k/24b' : '下载 Hi-Res FLAC 96k/24b';
+      links.push(`<a class="btn btn-primary" href="${data.flacUrl}" download="${data.flacFile}">${flacLabel} (${(data.flacBytes / 1024 / 1024).toFixed(1)} MB)</a>`);
+    }
+    if (data.wavUrl) {
+      links.push(`<a class="btn ${data.flacUrl ? 'btn-secondary' : 'btn-primary'}" href="${data.wavUrl}" download="${data.wavFile}">下载 WAV (${(data.wavBytes / 1024 / 1024).toFixed(1)} MB)</a>`);
+    }
+    if (data.mp3Url) {
+      links.push(`<a class="btn btn-secondary" href="${data.mp3Url}" download="${data.mp3File}">下载 MP3 320k (${(data.mp3Bytes / 1024 / 1024).toFixed(1)} MB)</a>`);
+    }
+    if (data.lrcUrl) {
+      links.push(`<a class="btn btn-ghost" href="${data.lrcUrl}" download="${data.lrcFile}">下载同步歌词 (.lrc)</a>`);
+    }
+    el.compileLinks.innerHTML = links.join('\n');
 
-    const paths = [`WAV:  ${data.wavPath} (${(data.wavBytes / 1024 / 1024).toFixed(1)} MB)`];
+    const paths = [];
     if (data.flacPath) paths.push(`FLAC: ${data.flacPath} (${(data.flacBytes / 1024 / 1024).toFixed(1)} MB)`);
+    if (data.wavPath) paths.push(`WAV:  ${data.wavPath} (${(data.wavBytes / 1024 / 1024).toFixed(1)} MB)`);
     if (data.mp3Path) paths.push(`MP3:  ${data.mp3Path}`);
     if (data.lrcPath) paths.push(`LRC:  ${data.lrcPath}`);
     el.compilePaths.textContent = paths.join('\n');

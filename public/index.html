@@ -54,9 +54,9 @@
         <button id="btn-save-as" class="btn btn-ghost" title="另存为新的配置文件">另存为</button>
         <button id="btn-midi" class="btn btn-secondary" title="导出多轨 MIDI (.mid)">导出 MIDI</button>
         <select id="quality-select" class="select-input select-xs" title="选择离线导出母带音质规格">
-          <option value="standard">标准 48k/16bit</option>
-          <option value="hires">Hi-Res 96k/24bit</option>
-          <option value="master192">超清母带 192k/24bit (~200M)</option>
+          <option value="master192" selected>超清母带 192k/24bit FLAC</option>
+          <option value="hires">Hi-Res 96k/24bit FLAC</option>
+          <option value="standard">标准 48k/16bit WAV</option>
         </select>
         <button id="btn-compile" class="btn btn-primary" title="离线编译导出无损母带音频">编译导出</button>
         <button id="btn-import-lrc" class="btn btn-ghost" title="导入或编辑 .lrc / .srt 歌词">导入歌词</button>

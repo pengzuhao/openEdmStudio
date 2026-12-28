@@ -562,12 +562,29 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
   masterDrive.curve = makeSaturationCurve(masterCfg.drive ?? (isStemProject ? 0 : 0.14));
   masterDrive.oversample = '2x';
 
+  // Audiophile Mastering Tone & Anti-Harshness Chain for multi-stem playback
+  const masterSubWarm = ctx.createBiquadFilter();
+  masterSubWarm.type = 'lowshelf';
+  masterSubWarm.frequency.value = 58;
+  masterSubWarm.gain.value = isStemProject ? 0.55 : 0;
+
+  const masterDeHarsh = ctx.createBiquadFilter();
+  masterDeHarsh.type = 'peaking';
+  masterDeHarsh.frequency.value = 3350;
+  masterDeHarsh.Q.value = 1.35;
+  masterDeHarsh.gain.value = isStemProject ? -0.95 : 0;
+
+  const masterAir = ctx.createBiquadFilter();
+  masterAir.type = 'highshelf';
+  masterAir.frequency.value = 12000;
+  masterAir.gain.value = isStemProject ? 0.85 : 0;
+
   const masterComp = ctx.createDynamicsCompressor();
-  masterComp.threshold.value = isStemProject ? -8 : -14;
-  masterComp.knee.value = isStemProject ? 18 : 12;
-  masterComp.ratio.value = isStemProject ? 1.45 : 2.4;
-  masterComp.attack.value = isStemProject ? 0.025 : 0.012;
-  masterComp.release.value = isStemProject ? 0.22 : 0.16;
+  masterComp.threshold.value = isStemProject ? -10 : -14;
+  masterComp.knee.value = isStemProject ? 20 : 12;
+  masterComp.ratio.value = isStemProject ? 1.35 : 2.4;
+  masterComp.attack.value = isStemProject ? 0.022 : 0.012;
+  masterComp.release.value = isStemProject ? 0.18 : 0.16;
 
   const masterLimiter = ctx.createDynamicsCompressor();
   masterLimiter.threshold.value = isStemProject ? -1.0 : -1.5;
@@ -582,7 +599,10 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
   let analyser = null;
   masterSum.connect(masterHp);
   masterHp.connect(masterDrive);
-  masterDrive.connect(masterComp);
+  masterDrive.connect(masterSubWarm);
+  masterSubWarm.connect(masterDeHarsh);
+  masterDeHarsh.connect(masterAir);
+  masterAir.connect(masterComp);
   masterComp.connect(masterLimiter);
   masterLimiter.connect(masterGain);
 

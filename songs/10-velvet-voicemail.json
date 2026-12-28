@@ -1,0 +1,521 @@
+{
+  "title": "Velvet Voicemail",
+  "artist": "OpenEdmStudio × LeVo 2",
+  "genre": "2000s Lush Neo-Soul / R&B Slow Jam",
+  "key": "F minor",
+  "bpm": 90,
+  "swing": 0,
+  "audioDurationSec": 159.36,
+  "master": {
+    "gain": 0.94,
+    "drive": 0,
+    "reverbDecay": 3.4,
+    "reverbReturn": 0.56,
+    "delayFeedback": 0.34,
+    "delayReturn": 0.36
+  },
+  "audioTracks": [
+    {
+      "id": "vocals",
+      "label": "Lead Vocal (Dry)",
+      "role": "vocal",
+      "color": "#2dd4bf",
+      "src": "/stems/10_Velvet_Voicemail/vocals.flac",
+      "gain": 1,
+      "pan": 0,
+      "reverb": 0.04,
+      "delay": 0,
+      "sidechain": 0,
+      "sidechainCurve": "pump",
+      "cutoff": 20000,
+      "resonance": 0.7,
+      "offsetSec": 0,
+      "muted": false,
+      "solo": false,
+      "eq": {
+        "lowCut": 75,
+        "low": 0,
+        "mid": 0,
+        "high": 0
+      }
+    },
+    {
+      "id": "backing",
+      "label": "Backing & Hall Air",
+      "role": "backing",
+      "color": "#f472b6",
+      "src": "/stems/10_Velvet_Voicemail/backing.flac",
+      "gain": 0.92,
+      "pan": 0,
+      "reverb": 0.03,
+      "delay": 0,
+      "sidechain": 0,
+      "sidechainCurve": "pump",
+      "cutoff": 20000,
+      "resonance": 0.7,
+      "offsetSec": 0,
+      "muted": false,
+      "solo": false,
+      "eq": {
+        "lowCut": 120,
+        "low": 0,
+        "mid": 0,
+        "high": 0
+      }
+    },
+    {
+      "id": "drums",
+      "label": "Drums & Perc",
+      "role": "drums",
+      "color": "#f59e0b",
+      "src": "/stems/10_Velvet_Voicemail/drums.flac",
+      "gain": 0.96,
+      "pan": 0,
+      "reverb": 0,
+      "delay": 0,
+      "sidechain": 0,
+      "sidechainCurve": "pump",
+      "cutoff": 20000,
+      "resonance": 0.7,
+      "offsetSec": 0,
+      "muted": false,
+      "solo": false,
+      "eq": {
+        "lowCut": 28,
+        "low": 0,
+        "mid": 0,
+        "high": 0
+      }
+    },
+    {
+      "id": "bass",
+      "label": "Sub & Bass",
+      "role": "bass",
+      "color": "#38bdf8",
+      "src": "/stems/10_Velvet_Voicemail/bass.flac",
+      "gain": 0.95,
+      "pan": 0,
+      "reverb": 0,
+      "delay": 0,
+      "sidechain": 0,
+      "sidechainCurve": "pump",
+      "cutoff": 20000,
+      "resonance": 0.7,
+      "offsetSec": 0,
+      "muted": false,
+      "solo": false,
+      "eq": {
+        "lowCut": 26,
+        "low": 0,
+        "mid": 0,
+        "high": 0
+      }
+    },
+    {
+      "id": "synth",
+      "label": "Orchestra / Synth & Space",
+      "role": "synth",
+      "color": "#a78bfa",
+      "src": "/stems/10_Velvet_Voicemail/synth.flac",
+      "gain": 0.96,
+      "pan": 0,
+      "reverb": 0.06,
+      "delay": 0,
+      "sidechain": 0,
+      "sidechainCurve": "pump",
+      "cutoff": 20000,
+      "resonance": 0.7,
+      "offsetSec": 0,
+      "muted": false,
+      "solo": false,
+      "eq": {
+        "lowCut": 32,
+        "low": 0,
+        "mid": 0,
+        "high": 0
+      }
+    }
+  ],
+  "lyrics": {
+    "offsetSec": 0,
+    "src": "/stems/10_Velvet_Voicemail/lyrics.lrc"
+  },
+  "tracks": {
+    "kick": {
+      "label": "909 Kick (叠轨)",
+      "gain": 0.9,
+      "pan": 0,
+      "reverb": 0.02,
+      "delay": 0,
+      "muted": true,
+      "solo": false,
+      "synth": {
+        "pitchStart": 160,
+        "pitchEnd": 44,
+        "punch": 0.045,
+        "decay": 0.36,
+        "click": 0.35,
+        "drive": 0.28
+      },
+      "patterns": {
+        "A": [
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0
+        ]
+      },
+      "eq": {
+        "lowCut": 26,
+        "low": 1,
+        "mid": -1,
+        "high": 0.5
+      }
+    },
+    "drums": {
+      "label": "Drums (叠轨)",
+      "gain": 0.72,
+      "pan": 0,
+      "reverb": 0.2,
+      "delay": 0.08,
+      "muted": true,
+      "solo": false,
+      "synth": {
+        "clapDecay": 0.2,
+        "clapTone": 1350,
+        "chDecay": 0.036,
+        "ohDecay": 0.24,
+        "hatTone": 8200,
+        "percPitch": 520
+      },
+      "patterns": {
+        "A": {
+          "clap": [
+            0,
+            0,
+            0,
+            0,
+            0.8,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0.85,
+            0,
+            0,
+            0
+          ],
+          "ch": [
+            0,
+            0,
+            0.5,
+            0,
+            0,
+            0,
+            0.55,
+            0,
+            0,
+            0,
+            0.5,
+            0,
+            0,
+            0,
+            0.6,
+            0
+          ],
+          "oh": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "perc": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "eq": {
+        "lowCut": 160,
+        "low": 0,
+        "mid": 0.5,
+        "high": 1.5
+      }
+    },
+    "bass": {
+      "label": "Sub Bass (叠轨)",
+      "gain": 0.8,
+      "pan": 0,
+      "reverb": 0.03,
+      "delay": 0,
+      "sidechain": 0.75,
+      "sidechainCurve": "pump",
+      "muted": true,
+      "solo": false,
+      "synth": {
+        "cutoff": 260,
+        "envAmount": 1100,
+        "resonance": 3.2,
+        "decay": 0.18,
+        "detune": 10,
+        "subMix": 0.7,
+        "drive": 0.2
+      },
+      "patterns": {
+        "A": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "eq": {
+        "lowCut": 28,
+        "low": 1.5,
+        "mid": 0,
+        "high": -1
+      }
+    },
+    "arp": {
+      "label": "Shimmer Arp (叠轨)",
+      "gain": 0.65,
+      "pan": 0,
+      "reverb": 0.6,
+      "delay": 0.65,
+      "sidechain": 0.5,
+      "sidechainCurve": "pump",
+      "muted": true,
+      "solo": false,
+      "synth": {
+        "cutoff": 1100,
+        "envAmount": 2800,
+        "resonance": 3.2,
+        "decay": 0.22,
+        "detune": 14,
+        "shimmer": 0.4
+      },
+      "patterns": {
+        "A": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "eq": {
+        "lowCut": 200,
+        "low": -1.5,
+        "mid": 1,
+        "high": 2
+      }
+    },
+    "pad": {
+      "label": "Supersaw Pad (叠轨)",
+      "gain": 0.58,
+      "pan": 0,
+      "reverb": 0.82,
+      "delay": 0.2,
+      "sidechain": 0.7,
+      "sidechainCurve": "pump",
+      "muted": true,
+      "solo": false,
+      "synth": {
+        "cutoff": 1200,
+        "resonance": 1.6,
+        "detune": 20,
+        "attack": 0.6,
+        "release": 1.2
+      },
+      "patterns": {
+        "A": [
+          {
+            "bar": 0,
+            "lenBars": 4,
+            "notes": [
+              "C3",
+              "G3",
+              "C4"
+            ],
+            "vel": 0.7
+          }
+        ]
+      },
+      "eq": {
+        "lowCut": 170,
+        "low": -1,
+        "mid": 0,
+        "high": 1.5
+      }
+    },
+    "lead": {
+      "label": "Airy Lead (叠轨)",
+      "gain": 0.6,
+      "pan": 0,
+      "reverb": 0.7,
+      "delay": 0.65,
+      "sidechain": 0.4,
+      "sidechainCurve": "gentle",
+      "muted": true,
+      "solo": false,
+      "synth": {
+        "cutoff": 2400,
+        "envAmount": 2200,
+        "resonance": 2.5,
+        "detune": 12,
+        "attack": 0.02,
+        "release": 0.35,
+        "vibrato": 8
+      },
+      "patterns": {
+        "A": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      "eq": {
+        "lowCut": 240,
+        "low": -1,
+        "mid": 1.5,
+        "high": 2
+      }
+    }
+  },
+  "arrangement": [
+    {
+      "name": "Intro",
+      "bars": 6,
+      "color": "#52525b",
+      "tracks": {},
+      "filterStart": 1,
+      "filterEnd": 1
+    },
+    {
+      "name": "Verse 1",
+      "bars": 10,
+      "color": "#0d9488",
+      "tracks": {},
+      "filterStart": 1,
+      "filterEnd": 1
+    },
+    {
+      "name": "Pre-Chorus",
+      "bars": 8,
+      "color": "#d97706",
+      "tracks": {},
+      "filterStart": 1,
+      "filterEnd": 1
+    },
+    {
+      "name": "Drop 1",
+      "bars": 14,
+      "color": "#f59e0b",
+      "tracks": {},
+      "filterStart": 1,
+      "filterEnd": 1
+    },
+    {
+      "name": "Bridge",
+      "bars": 8,
+      "color": "#3b82f6",
+      "tracks": {},
+      "filterStart": 1,
+      "filterEnd": 1
+    },
+    {
+      "name": "Final Drop",
+      "bars": 12,
+      "color": "#ea580c",
+      "tracks": {},
+      "filterStart": 1,
+      "filterEnd": 1
+    },
+    {
+      "name": "Outro",
+      "bars": 2,
+      "color": "#52525b",
+      "tracks": {},
+      "filterStart": 1,
+      "filterEnd": 1
+    }
+  ],
+  "automation": []
+}

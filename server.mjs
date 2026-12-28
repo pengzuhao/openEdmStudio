@@ -157,37 +157,70 @@ async function transcodeMp3(wavPath, mp3Path) {
   return { ok: true, size: st.size };
 }
 
-async function renderHighResMasters(srcWavPath, outBaseNoExt, targetRate) {
+async function renderHighResMasters(srcWavPath, outBaseNoExt, targetRate, { wantWav = false } = {}) {
   const wavOut = `${outBaseNoExt}.wav`;
   const flacOut = `${outBaseNoExt}.flac`;
-  const filter = `aresample=${targetRate}:dither_method=triangular`;
+  // Studio audiophile mastering chain:
+  // 1) Subsonic cleanup (22 Hz) -> opens headroom & tightens low end
+  // 2) Subtle M/S stereo stage width (slev=1.14) -> wider 3D instrument separation without phase collapse
+  // 3) Sculpted tonal polish: warm sub (+0.65 dB @ 55 Hz), low-mid clarity (-0.6 dB @ 240 Hz),
+  //    anti-harshness cushion (-1.1 dB @ 3350 Hz), silky hi-res air sheen (+1.1 dB @ 12.5 kHz)
+  // 4) Transparent mastering bus glue (1.35:1) + true-peak ceiling (-1.0 dBTP)
+  // 5) 28-bit linear-phase SoXR high-resolution resampling with triangular dither
+  const masterFilter = [
+    'highpass=f=22:poles=2',
+    'stereotools=mlev=1:slev=1.14',
+    'equalizer=f=55:t=q:w=0.9:g=0.65',
+    'equalizer=f=240:t=q:w=1.1:g=-0.6',
+    'equalizer=f=3350:t=q:w=1.4:g=-1.1',
+    'treble=g=1.1:f=12500:t=q:w=0.7',
+    'acompressor=threshold=-12dB:ratio=1.35:attack=18:release=140:makeup=1.08',
+    'alimiter=limit=0.891:attack=5:release=60:level=false',
+    `aresample=${targetRate}:resampler=soxr:precision=28:dither_method=triangular`
+  ].join(',');
 
-  const wRes = await runFfmpeg([
+  // Fallback filter if ffmpeg lacks libsoxr
+  const fallbackFilter = masterFilter.replace(':resampler=soxr:precision=28', '');
+
+  let fRes = await runFfmpeg([
     '-i', srcWavPath,
-    '-af', filter,
-    '-c:a', 'pcm_s24le',
-    wavOut
-  ], 180000);
-  if (!wRes.ok) return { ok: false, error: wRes.error };
-
-  const fRes = await runFfmpeg([
-    '-i', wavOut,
+    '-af', masterFilter,
     '-c:a', 'flac',
     '-sample_fmt', 's32',
     '-bits_per_raw_sample', '24',
-    '-compression_level', '5',
+    '-compression_level', '8',
     flacOut
   ], 180000);
+  if (!fRes.ok) {
+    fRes = await runFfmpeg([
+      '-i', srcWavPath,
+      '-af', fallbackFilter,
+      '-c:a', 'flac',
+      '-sample_fmt', 's32',
+      '-bits_per_raw_sample', '24',
+      '-compression_level', '8',
+      flacOut
+    ], 180000);
+  }
+  if (!fRes.ok) return { ok: false, error: fRes.error };
 
-  const wavStat = await fs.stat(wavOut);
-  const flacStat = fRes.ok ? await fs.stat(flacOut) : null;
+  const flacStat = await fs.stat(flacOut);
+  let wavStat = null;
+  if (wantWav) {
+    const wRes = await runFfmpeg([
+      '-i', flacOut,
+      '-c:a', 'pcm_s24le',
+      wavOut
+    ], 180000);
+    if (wRes.ok) wavStat = await fs.stat(wavOut);
+  }
+
   return {
     ok: true,
-    wavPath: wavOut,
-    wavBytes: wavStat.size,
-    flacPath: flacStat ? flacOut : null,
-    flacBytes: flacStat ? flacStat.size : null,
-    flacNote: fRes.ok ? null : fRes.error
+    flacPath: flacOut,
+    flacBytes: flacStat.size,
+    wavPath: wavStat ? wavOut : null,
+    wavBytes: wavStat ? wavStat.size : null
   };
 }
 
@@ -256,11 +289,12 @@ export function createStudioServer(options = {}) {
         return sendJson(res, 200, { ok: true, slug, path: filePath });
       }
 
-      // API: export compiled WAV (+ optional 320k MP3 / 96k-24bit / 192k-24bit 超清母带)
+      // API: export compiled audio (Standard 48k WAV / Hi-Res 96k-24bit FLAC / 超清母带 192k-24bit FLAC)
       if (req.method === 'POST' && pathname === '/api/export/wav') {
         const slug = sanitizeSlug(url.searchParams.get('slug') || 'track');
         const wantMp3 = url.searchParams.get('mp3') !== '0';
-        const quality = (url.searchParams.get('quality') || 'standard').toLowerCase();
+        const wantWav = url.searchParams.get('wav') === '1';
+        const quality = (url.searchParams.get('quality') || 'master192').toLowerCase();
         const peakDb = url.searchParams.get('peakDb') || '';
         const rmsDb = url.searchParams.get('rmsDb') || '';
         const durationSec = url.searchParams.get('durationSec') || '';
@@ -282,6 +316,11 @@ export function createStudioServer(options = {}) {
         let flacPath = null;
         let flacUrl = null;
         let flacBytes = null;
+        let primaryFormat = 'wav';
+        let primaryFile = baseWavFile;
+        let primaryPath = baseWavPath;
+        let primaryUrl = `/exports/${encodeURIComponent(baseWavFile)}`;
+        let primaryBytes = wavBuf.length;
         let masterSpec = '48 kHz / 16-bit PCM WAV';
         let masterNote = null;
 
@@ -289,19 +328,24 @@ export function createStudioServer(options = {}) {
           const targetRate = quality === 'master192' ? 192000 : 96000;
           const tag = quality === 'master192' ? '192k-24bit-master' : '96k-24bit-hires';
           const outBase = path.join(EXPORTS_DIR, `${slug}-${tag}`);
-          const hr = await renderHighResMasters(baseWavPath, outBase, targetRate);
+          const hr = await renderHighResMasters(baseWavPath, outBase, targetRate, { wantWav });
           if (hr.ok) {
-            finalWavFile = `${slug}-${tag}.wav`;
-            finalWavPath = hr.wavPath;
-            finalWavBytes = hr.wavBytes;
+            flacFile = `${slug}-${tag}.flac`;
+            flacPath = hr.flacPath;
+            flacUrl = `/exports/${encodeURIComponent(flacFile)}`;
+            flacBytes = hr.flacBytes;
+            primaryFormat = 'flac';
+            primaryFile = flacFile;
+            primaryPath = flacPath;
+            primaryUrl = flacUrl;
+            primaryBytes = flacBytes;
             masterSpec = quality === 'master192'
-              ? '192 kHz / 24-bit 超清母带 WAV & FLAC'
-              : '96 kHz / 24-bit Hi-Res WAV & FLAC';
-            if (hr.flacPath) {
-              flacFile = `${slug}-${tag}.flac`;
-              flacPath = hr.flacPath;
-              flacUrl = `/exports/${encodeURIComponent(flacFile)}`;
-              flacBytes = hr.flacBytes;
+              ? '192 kHz / 24-bit 超清母带 FLAC（空间声场精修）'
+              : '96 kHz / 24-bit Hi-Res FLAC（空间声场精修）';
+            if (hr.wavPath) {
+              finalWavFile = `${slug}-${tag}.wav`;
+              finalWavPath = hr.wavPath;
+              finalWavBytes = hr.wavBytes;
             }
           } else {
             masterNote = hr.error;
@@ -333,6 +377,11 @@ export function createStudioServer(options = {}) {
           ok: true,
           slug,
           quality,
+          primaryFormat,
+          primaryFile,
+          primaryPath,
+          primaryUrl,
+          primaryBytes,
           masterSpec,
           masterNote,
           wavFile: finalWavFile,
@@ -359,7 +408,7 @@ export function createStudioServer(options = {}) {
         if (wantMp3) {
           const mp3File = `${slug}.mp3`;
           const mp3Path = path.join(EXPORTS_DIR, mp3File);
-          const tr = await transcodeMp3(baseWavPath, mp3Path);
+          const tr = await transcodeMp3(flacPath || baseWavPath, mp3Path);
           if (tr.ok) {
             result.mp3File = mp3File;
             result.mp3Path = mp3Path;
@@ -368,6 +417,15 @@ export function createStudioServer(options = {}) {
           } else {
             result.mp3Note = tr.error;
           }
+        }
+
+        // Clean up temporary 48k base WAV when FLAC is the primary master and WAV wasn't requested
+        if (primaryFormat === 'flac' && !wantWav) {
+          await fs.rm(baseWavPath, { force: true }).catch(() => {});
+          result.wavFile = null;
+          result.wavPath = null;
+          result.wavUrl = null;
+          result.wavBytes = null;
         }
 
         if (typeof onRenderComplete === 'function') {

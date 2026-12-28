@@ -13,11 +13,17 @@ const STEMS_DIR = path.join(ROOT, 'stems');
 const SONGS_DIR = path.join(ROOT, 'songs');
 
 const TRACK_META = [
-  { folder: '01_Ashes_Of_The_Eclipse', slug: '01-ashes-of-the-eclipse', title: 'Ashes of the Eclipse', genre: 'Symphonic Electronic Rock (Sawano Style)', key: 'D minor', bpm: 138, duration: 170 },
-  { folder: '02_Halfway_Home_In_July', slug: '02-halfway-home-in-july', title: 'Halfway Home in July', genre: 'Cinematic Piano Melodic Bass', key: 'Eb major', bpm: 148, duration: 170 },
-  { folder: '03_Crownbreaker', slug: '03-crownbreaker', title: 'CROWNBREAKER', genre: 'Dark Cyber Pop / Future Trap', key: 'F# minor', bpm: 128, duration: 155 },
-  { folder: '04_Three_Seventeen_AM', slug: '04-three-seventeen-am', title: '3:17 AM (Rain on the Glass)', genre: 'Late-Night R&B / Deep Melodic House', key: 'A minor', bpm: 112, duration: 160 },
-  { folder: '05_Lanterns_In_The_Storm', slug: '05-lanterns-in-the-storm', title: 'Lanterns in the Storm', genre: 'Ethereal Oriental Liquid DnB', key: 'G minor', bpm: 170, duration: 165 }
+  // Round 2 (06-15): 10 diverse emotional female-vocal tracks
+  { folder: '06_Paper_Airplanes_In_Autumn', slug: '06-paper-airplanes-in-autumn', title: 'Paper Airplanes in Autumn', genre: 'Cinematic Piano & Cello Emotional Ballad', key: 'G major', bpm: 76, duration: 175, hallGlue: 0.08 },
+  { folder: '07_Velvet_Overpass', slug: '07-velvet-overpass', title: 'Velvet Overpass', genre: '80s Retro Synthwave / Analog Dream-Pop', key: 'C minor', bpm: 106, duration: 175, hallGlue: 0.07 },
+  { folder: '08_Qing_Shan_Bu_Yu', slug: '08-qing-shan-bu-yu', title: '青山不语 (Silent Green Hills)', genre: 'Modern Cinematic Guofeng Pop-Ballad', key: 'D minor', bpm: 86, duration: 180, hallGlue: 0.09 },
+  { folder: '09_Glass_Summer_Bicycle', slug: '09-glass-summer-bicycle', title: 'Glass Summer Bicycle', genre: 'Bittersweet Indie Guitar Pop-Rock Band', key: 'A major', bpm: 124, duration: 165, hallGlue: 0.05 },
+  { folder: '10_Velvet_Voicemail', slug: '10-velvet-voicemail', title: 'Velvet Voicemail', genre: '2000s Lush Neo-Soul / R&B Slow Jam', key: 'F minor', bpm: 90, duration: 175, hallGlue: 0.06 },
+  { folder: '11_Scarlet_Horizon', slug: '11-scarlet-horizon', title: 'Scarlet Horizon', genre: 'Anthemic Anime-OST Symphonic Rock', key: 'E minor', bpm: 132, duration: 180, hallGlue: 0.08 },
+  { folder: '12_Call_Me_When_It_Snows', slug: '12-call-me-when-it-snows', title: 'Call Me When It Snows', genre: 'Nordic Acoustic-Pop / Melancholic Indie Dance', key: 'Bb major', bpm: 116, duration: 165, hallGlue: 0.05 },
+  { folder: '13_Yu_Ye_Bian_Li_Dian', slug: '13-yu-ye-bian-li-dian', title: '雨夜便利店 (24H Store in the Rain)', genre: 'Urban Healing Acoustic-R&B / City Ballad', key: 'C major', bpm: 82, duration: 175, hallGlue: 0.07 },
+  { folder: '14_Electric_Silk', slug: '14-electric-silk', title: 'Electric Silk', genre: 'Glossy Modern K-Pop / Funk-Electro Pop', key: 'G minor', bpm: 118, duration: 160, hallGlue: 0.04 },
+  { folder: '15_Bei_Ban_Qiu_De_Xing', slug: '15-bei-ban-qiu-de-xing', title: '北半球的星 (Stars of the Northern Sky)', genre: 'Emotional Acoustic-Guitar to Melodic Bass', key: 'F major', bpm: 140, duration: 180, hallGlue: 0.08 }
 ];
 
 function probeDurationSec(filePath, fallback) {
@@ -82,12 +88,13 @@ async function main() {
       continue;
     }
 
+    const hallGlue = meta.hallGlue ?? 0.0;
     const stemSpecs = [
-      { id: 'vocals', label: 'Lead Vocal (Dry)', role: 'vocal', color: '#2dd4bf', gain: 1.0, reverb: 0.0, delay: 0.0, sidechain: 0.0, cutoff: 20000, resonance: 0.7, eq: { lowCut: 80, low: 0, mid: 0, high: 0 } },
-      { id: 'backing', label: 'Backing & Hall Air', role: 'backing', color: '#f472b6', gain: 0.92, reverb: 0.0, delay: 0.0, sidechain: 0.0, cutoff: 20000, resonance: 0.7, eq: { lowCut: 120, low: 0, mid: 0, high: 0 } },
+      { id: 'vocals', label: 'Lead Vocal (Dry)', role: 'vocal', color: '#2dd4bf', gain: 1.0, reverb: hallGlue ? Number((hallGlue * 0.65).toFixed(2)) : 0.0, delay: 0.0, sidechain: 0.0, cutoff: 20000, resonance: 0.7, eq: { lowCut: 75, low: 0, mid: 0, high: 0 } },
+      { id: 'backing', label: 'Backing & Hall Air', role: 'backing', color: '#f472b6', gain: 0.92, reverb: hallGlue ? Number((hallGlue * 0.5).toFixed(2)) : 0.0, delay: 0.0, sidechain: 0.0, cutoff: 20000, resonance: 0.7, eq: { lowCut: 120, low: 0, mid: 0, high: 0 } },
       { id: 'drums', label: 'Drums & Perc', role: 'drums', color: '#f59e0b', gain: 0.96, reverb: 0.0, delay: 0.0, sidechain: 0.0, cutoff: 20000, resonance: 0.7, eq: { lowCut: 28, low: 0, mid: 0, high: 0 } },
       { id: 'bass', label: 'Sub & Bass', role: 'bass', color: '#38bdf8', gain: 0.95, reverb: 0.0, delay: 0.0, sidechain: 0.0, cutoff: 20000, resonance: 0.7, eq: { lowCut: 26, low: 0, mid: 0, high: 0 } },
-      { id: 'synth', label: 'Orchestra / Synth & Space', role: 'synth', color: '#a78bfa', gain: 0.96, reverb: 0.0, delay: 0.0, sidechain: 0.0, cutoff: 20000, resonance: 0.7, eq: { lowCut: 35, low: 0, mid: 0, high: 0 } }
+      { id: 'synth', label: 'Orchestra / Synth & Space', role: 'synth', color: '#a78bfa', gain: 0.96, reverb: hallGlue, delay: 0.0, sidechain: 0.0, cutoff: 20000, resonance: 0.7, eq: { lowCut: 32, low: 0, mid: 0, high: 0 } }
     ];
 
     const audioTracks = [];
@@ -137,7 +144,7 @@ async function main() {
 
     const song = {
       title: meta.title,
-      artist: 'OpenEdmStudio × ACE-Step 1.5',
+      artist: 'OpenEdmStudio × LeVo 2',
       genre: meta.genre,
       key: meta.key,
       bpm: meta.bpm,

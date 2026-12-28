@@ -374,7 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
 
     @objc private func triggerExport() {
-        webView.evaluateJavaScript("document.getElementById('btn-export-wav')?.click();", completionHandler: nil)
+        webView.evaluateJavaScript("document.getElementById('btn-compile')?.click();", completionHandler: nil)
     }
 
     private func showFatalAlert(title: String, message: String) {
