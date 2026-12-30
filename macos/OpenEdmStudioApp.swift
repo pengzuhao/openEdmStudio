@@ -56,13 +56,70 @@ final class StudioServer {
         URL(string: "http://127.0.0.1:\(port)/")!
     }
 
+    private static func parseNodeVersion(_ name: String) -> [Int] {
+        let trimmed = name.hasPrefix("v") || name.hasPrefix("V") ? String(name.dropFirst()) : name
+        return trimmed.split(separator: ".").map { Int($0) ?? 0 }
+    }
+
+    private static func isNewerVersion(_ lhs: String, than rhs: String) -> Bool {
+        let a = parseNodeVersion(lhs)
+        let b = parseNodeVersion(rhs)
+        let count = max(a.count, b.count)
+        for i in 0..<count {
+            let av = i < a.count ? a[i] : 0
+            let bv = i < b.count ? b[i] : 0
+            if av != bv { return av > bv }
+        }
+        return lhs > rhs
+    }
+
+    private func latestVersionedNode(in baseDir: String, relativeSuffix: String) -> String? {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: baseDir) else { return nil }
+        let sorted = entries.sorted { Self.isNewerVersion($0, than: $1) }
+        for entry in sorted {
+            let candidate = ((baseDir as NSString).appendingPathComponent(entry) as NSString)
+                .appendingPathComponent(relativeSuffix)
+            if fm.isExecutableFile(atPath: candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
     func resolveNodeBinary() -> String {
-        let candidates = [
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+
+        var candidates = [
             "/opt/homebrew/bin/node",
             "/usr/local/bin/node",
             "/usr/bin/node",
+            (home as NSString).appendingPathComponent(".volta/bin/node"),
         ]
-        for c in candidates where FileManager.default.isExecutableFile(atPath: c) {
+
+        if let nvmNode = latestVersionedNode(
+            in: (home as NSString).appendingPathComponent(".nvm/versions/node"),
+            relativeSuffix: "bin/node"
+        ) {
+            candidates.append(nvmNode)
+        }
+
+        if let fnmNode = latestVersionedNode(
+            in: (home as NSString).appendingPathComponent(".local/share/fnm/node-versions"),
+            relativeSuffix: "installation/bin/node"
+        ) {
+            candidates.append(fnmNode)
+        }
+
+        if let fnmMacNode = latestVersionedNode(
+            in: (home as NSString).appendingPathComponent("Library/Application Support/fnm/node-versions"),
+            relativeSuffix: "installation/bin/node"
+        ) {
+            candidates.append(fnmMacNode)
+        }
+
+        for c in candidates where fm.isExecutableFile(atPath: c) {
             return c
         }
         return "/usr/bin/env"
@@ -85,7 +142,14 @@ final class StudioServer {
         proc.currentDirectoryURL = URL(fileURLWithPath: projectDir)
 
         var env = ProcessInfo.processInfo.environment
-        let extraPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        var pathParts = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        if !nodeBin.hasSuffix("/env") {
+            let nodeDir = (nodeBin as NSString).deletingLastPathComponent
+            if !pathParts.contains(nodeDir) {
+                pathParts.insert(nodeDir, at: 0)
+            }
+        }
+        let extraPath = pathParts.joined(separator: ":")
         if let cur = env["PATH"], !cur.isEmpty {
             env["PATH"] = "\(extraPath):\(cur)"
         } else {
@@ -161,26 +225,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     private var projectDir: String = ""
     private var downloadDestinations: [ObjectIdentifier: URL] = [:]
 
-    func resolveProjectDir() -> String {
+    private static let projectDirDefaultsKey = "OpenEdmStudioProjectDir"
+
+    private func isValidProjectDir(_ dir: String) -> Bool {
+        guard !dir.isEmpty else { return false }
+        return FileManager.default.fileExists(atPath: (dir as NSString).appendingPathComponent("server.mjs"))
+    }
+
+    func resolveProjectDir() -> String? {
         if let configured = Bundle.main.object(forInfoDictionaryKey: "OpenEdmStudioProjectDir") as? String,
-           FileManager.default.fileExists(atPath: (configured as NSString).appendingPathComponent("server.mjs")) {
+           isValidProjectDir(configured) {
             return configured
         }
         // Fallback: bundle inside openEdmStudio/macos/OpenEdmStudio.app -> parent's parent
         let bundleParent = (Bundle.main.bundlePath as NSString).deletingLastPathComponent
         let grandParent = (bundleParent as NSString).deletingLastPathComponent
-        if FileManager.default.fileExists(atPath: (grandParent as NSString).appendingPathComponent("server.mjs")) {
+        if isValidProjectDir(grandParent) {
             return grandParent
         }
-        return FileManager.default.currentDirectoryPath
+        // Fallback: previously chosen directory persisted in UserDefaults
+        if let saved = UserDefaults.standard.string(forKey: Self.projectDirDefaultsKey),
+           isValidProjectDir(saved) {
+            return saved
+        }
+        // Fallback: ask user via NSOpenPanel instead of crashing on missing server.mjs
+        return promptForProjectDir()
+    }
+
+    private func promptForProjectDir() -> String? {
+        NSApp.activate(ignoringOtherApps: true)
+        while true {
+            let panel = NSOpenPanel()
+            panel.title = "选择 OpenEdmStudio 项目目录"
+            panel.message = "请选择包含 server.mjs 的 OpenEdmStudio 项目目录。"
+            panel.prompt = "选择目录"
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.allowsMultipleSelection = false
+            panel.canCreateDirectories = false
+
+            guard panel.runModal() == .OK, let selectedURL = panel.url else {
+                return nil
+            }
+            let path = selectedURL.path
+            if isValidProjectDir(path) {
+                UserDefaults.standard.set(path, forKey: Self.projectDirDefaultsKey)
+                return path
+            }
+
+            let alert = NSAlert()
+            alert.messageText = "目录无效"
+            alert.informativeText = "所选目录中未找到 server.mjs：\n\(path)\n\n请重新选择包含 server.mjs 的 OpenEdmStudio 项目根目录。"
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "重新选择")
+            alert.addButton(withTitle: "取消")
+            if alert.runModal() != .alertFirstButtonReturn {
+                return nil
+            }
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        projectDir = resolveProjectDir()
+        setupMenuBar()
+
+        guard let resolvedDir = resolveProjectDir() else {
+            NSApp.terminate(nil)
+            return
+        }
+        projectDir = resolvedDir
         let port = findAvailablePort(preferred: 4321)
         server = StudioServer(projectDir: projectDir, port: port)
 
-        setupMenuBar()
         setupWindow()
 
         do {
@@ -198,7 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             } else {
                 self.showFatalAlert(
                     title: "本地引擎启动超时",
-                    message: "请确认 Node.js (/opt/homebrew/bin/node) 与项目目录 \(self.projectDir) 可访问。"
+                    message: "请确认 Node.js 与项目目录 \(self.projectDir) 可访问。"
                 )
             }
         }
@@ -294,6 +409,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         // File Menu
         let fileMenuItem = NSMenuItem()
         let fileMenu = NSMenu(title: "文件")
+        let saveItem = fileMenu.addItem(withTitle: "保存配置", action: #selector(saveConfig), keyEquivalent: "s")
+        saveItem.keyEquivalentModifierMask = [.command]
+        fileMenu.addItem(.separator())
         let openExports = fileMenu.addItem(withTitle: "在 Finder 中打开导出目录", action: #selector(openExportsFolder), keyEquivalent: "e")
         openExports.keyEquivalentModifierMask = [.command, .shift]
         let openStems = fileMenu.addItem(withTitle: "在 Finder 中打开分轨目录", action: #selector(openStemsFolder), keyEquivalent: "s")
@@ -307,8 +425,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         // Edit Menu (essential for Cmd+C/V/X/A/Z in WebView inputs & modals!)
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "撤销", action: #selector(smartUndo(_:)), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: "重做", action: #selector(smartRedo(_:)), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(.separator())
         editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
@@ -322,7 +440,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         let playMenuItem = NSMenuItem()
         let playMenu = NSMenu(title: "播放与混音")
         playMenu.addItem(withTitle: "播放 / 停止", action: #selector(togglePlay), keyEquivalent: "p")
-        playMenu.addItem(withTitle: "切换「仅听女声清唱」", action: #selector(toggleSoloVocal), keyEquivalent: "l")
+        playMenu.addItem(withTitle: "切换「仅听人声干声」", action: #selector(toggleSoloVocal), keyEquivalent: "l")
         playMenu.addItem(withTitle: "编译导出当前歌曲", action: #selector(triggerExport), keyEquivalent: "e")
         playMenuItem.submenu = playMenu
         mainMenu.addItem(playMenuItem)
@@ -345,9 +463,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     @objc private func showAbout() {
         let alert = NSAlert()
         alert.messageText = "OpenEdmStudio"
-        alert.informativeText = "原生 macOS 多轨音频与超清母带工作站\n\n• 48 kHz / 24-bit 5 轨无损实时混音\n• 逐词 .lrc 实时同步歌词\n• 192 kHz / 24-bit 超清母带 WAV & FLAC 导出\n• 本地工作目录：\(projectDir)"
+        alert.informativeText = "原生 macOS 多轨音频与超清母带工作站\n\n• 48 kHz 无损分轨混音 · 48k WAV / 96k & 192k 24-bit FLAC 母带导出（含升采样与空间精修）\n• 逐词 .lrc 实时同步歌词\n• 本地工作目录：\(projectDir)"
         alert.alertStyle = .informational
         alert.runModal()
+    }
+
+    @objc private func saveConfig() {
+        webView?.evaluateJavaScript("document.getElementById('btn-save')?.click();", completionHandler: nil)
+    }
+
+    @objc private func smartUndo(_ sender: Any?) {
+        performSmartHistoryAction(isRedo: false, sender: sender)
+    }
+
+    @objc private func smartRedo(_ sender: Any?) {
+        performSmartHistoryAction(isRedo: true, sender: sender)
+    }
+
+    private func performSmartHistoryAction(isRedo: Bool, sender: Any?) {
+        let nativeSelector = Selector((isRedo ? "redo:" : "undo:"))
+        let fallbackButtonId = isRedo ? "btn-redo" : "btn-undo"
+
+        // Sheets, panels, or native NSText responders always take native undo/redo.
+        if let keyWin = NSApp.keyWindow, keyWin !== window {
+            NSApp.sendAction(nativeSelector, to: nil, from: sender)
+            return
+        }
+        if let fr = window?.firstResponder, fr is NSText {
+            NSApp.sendAction(nativeSelector, to: nil, from: sender)
+            return
+        }
+        guard let webView else {
+            NSApp.sendAction(nativeSelector, to: nil, from: sender)
+            return
+        }
+
+        let js = """
+        (() => {
+          let el = document.activeElement;
+          while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+            el = el.shadowRoot.activeElement;
+          }
+          if (!el) return false;
+          const tag = el.tagName.toLowerCase();
+          if (tag === 'textarea' || tag === 'select' || el.isContentEditable) return true;
+          if (tag === 'input') {
+            const t = (el.getAttribute('type') || 'text').toLowerCase();
+            return !['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'color'].includes(t);
+          }
+          return false;
+        })();
+        """
+
+        webView.evaluateJavaScript(js) { [weak self] result, error in
+            guard let self else { return }
+            if error != nil {
+                NSApp.sendAction(nativeSelector, to: nil, from: nil)
+                return
+            }
+            if let isEditable = result as? Bool, isEditable {
+                NSApp.sendAction(nativeSelector, to: nil, from: nil)
+            } else {
+                self.webView?.evaluateJavaScript(
+                    "document.getElementById('\(fallbackButtonId)')?.click();",
+                    completionHandler: nil
+                )
+            }
+        }
     }
 
     @objc private func openExportsFolder() {

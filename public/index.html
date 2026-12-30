@@ -8,78 +8,121 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Top Transport & Actions Bar -->
-    <header class="topbar">
+  <div class="app-shell tier-standard" id="app-shell">
+    <!-- Top Apple Logic-Studio Style LCD Transport Bar -->
+    <header class="topbar" id="topbar">
       <div class="topbar-group brand-group">
         <div class="brand-mark">OPEN<span class="brand-sub">EDM</span></div>
-        <select id="song-select" class="select-input" title="切换歌曲配置文件"></select>
+        <select id="song-select" class="select-input song-select" title="切换歌曲配置文件"></select>
         <span id="dirty-badge" class="badge badge-dirty hidden">未保存</span>
-      </div>
-
-      <div class="topbar-group transport-group">
         <button id="btn-play" class="btn btn-transport" title="播放 / 停止 (Space)">
           <span id="play-icon">▶</span> <span id="play-label">播放</span>
         </button>
-        <button id="btn-solo-vocal" class="btn btn-teal hidden" title="一键仅听女声干声清唱">仅听女声清唱</button>
-        <button id="btn-loop-sec" class="btn btn-ghost" title="锁定循环当前段落">循环段落: 关</button>
-
-        <div class="readout-box">
-          <span class="readout-label">位置</span>
-          <span id="pos-readout" class="mono-val">01.01</span>
-          <span id="time-readout" class="mono-muted">00:00.0</span>
-          <span id="sec-readout" class="sec-pill">Intro</span>
-        </div>
-
-        <div class="bpm-box">
-          <label for="bpm-input" class="readout-label">BPM</label>
-          <input id="bpm-input" type="number" min="60" max="200" step="1" value="126" class="num-input mono-val" />
-        </div>
-
-        <canvas id="spectrum" width="128" height="30" class="spectrum-canvas" title="实时频谱"></canvas>
+        <button id="btn-solo-vocal" class="btn btn-teal hidden mobile-secondary" title="一键仅听人声干声">仅听人声干声</button>
+        <button id="btn-loop-sec" class="btn btn-ghost btn-compact mobile-secondary" title="锁定循环当前段落">循环段落: 关</button>
       </div>
 
+      <!-- Center: Dark Hardware LCD Display -->
+      <div class="lcd-bar" aria-label="走带与声学监测显示屏">
+        <div class="lcd-cell lcd-pos-cell">
+          <span class="lcd-label">POS</span>
+          <span id="pos-readout" class="lcd-num mono-val">01.01</span>
+        </div>
+        <div class="lcd-divider"></div>
+        <div class="lcd-cell">
+          <span class="lcd-label">TIME</span>
+          <span id="time-readout" class="lcd-sub mono-val">00:00.0</span>
+        </div>
+        <div class="lcd-divider"></div>
+        <div class="lcd-cell lcd-sec-cell">
+          <span class="lcd-label">SEC</span>
+          <span id="sec-readout" class="sec-pill">Intro</span>
+        </div>
+        <div class="lcd-divider"></div>
+        <div class="lcd-cell lcd-bpm-cell">
+          <label for="bpm-input" class="lcd-label">BPM</label>
+          <input id="bpm-input" type="number" min="60" max="200" step="1" value="126" class="lcd-bpm-input mono-val" title="调整工程速度 (BPM)" />
+        </div>
+        <div class="lcd-divider"></div>
+        <div class="lcd-cell lcd-key-cell">
+          <span class="lcd-label">KEY</span>
+          <span id="lcd-key" class="lcd-sub mono-val">F minor</span>
+        </div>
+        <div class="lcd-divider"></div>
+        <div class="lcd-cell lcd-lufs-cell" title="实时估算短时响度 (LUFS)">
+          <span class="lcd-label">EST</span>
+          <span id="lcd-lufs" class="lcd-lufs mono-val">--.- LUFS</span>
+        </div>
+        <canvas id="spectrum" width="112" height="28" class="spectrum-canvas" title="实时频谱"></canvas>
+      </div>
+
+      <!-- Right: Workspace Tiers, History, File & Drawer Controls -->
       <div class="topbar-group action-group">
-        <div class="seg-tabs" title="撤销 / 重做 (⌘Z / ⇧⌘Z)">
+        <div class="seg-tabs tier-tabs" id="tier-tabs" title="切换工作台模式：新手 / 标准 / 专家">
+          <button class="seg-tab" data-tier="beginner">新手 Jam</button>
+          <button class="seg-tab active" data-tier="standard">标准 Studio</button>
+          <button class="seg-tab" data-tier="pro">专家 Pro</button>
+        </div>
+
+        <div class="seg-tabs mobile-secondary" title="撤销 / 重做 (⌘Z / ⇧⌘Z)">
           <button id="btn-undo" class="seg-tab" disabled title="撤销 (⌘Z)">↩</button>
           <button id="btn-redo" class="seg-tab" disabled title="重做 (⇧⌘Z)">↪</button>
         </div>
-        <div class="seg-tabs" id="ab-tabs" title="A/B 快照对比：随时切换对比两套调音方案">
+
+        <div class="seg-tabs mobile-secondary hide-beginner" id="ab-tabs" title="A/B 快照对比：独立撤销栈，随时对比两套调音方案">
           <button class="seg-tab active" data-ab="A">A</button>
           <button class="seg-tab" data-ab="B">B</button>
           <button id="btn-ab-copy" class="seg-tab" title="将当前槽位复制到另一槽">A→B</button>
         </div>
-        <button id="btn-reload" class="btn btn-ghost" title="从磁盘重新读取配置文件">重载</button>
-        <button id="btn-save" class="btn btn-secondary" title="保存配置到磁盘 (⌘S)">保存配置</button>
-        <button id="btn-save-as" class="btn btn-ghost" title="另存为新的配置文件">另存为</button>
-        <button id="btn-midi" class="btn btn-secondary" title="导出多轨 MIDI (.mid)">导出 MIDI</button>
-        <select id="quality-select" class="select-input select-xs" title="选择离线导出母带音质规格">
-          <option value="master192" selected>超清母带 192k/24bit FLAC</option>
-          <option value="hires">Hi-Res 96k/24bit FLAC</option>
-          <option value="standard">标准 48k/16bit WAV</option>
+
+        <div class="file-menu-wrap" id="file-menu-wrap">
+          <button type="button" id="btn-file-menu" class="btn btn-ghost btn-compact" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu-popover" title="重载、另存为、导出 MIDI 与导入歌词">文件 ▾</button>
+          <div id="file-menu-popover" class="file-menu-popover hidden" role="menu" aria-label="文件与导入导出操作">
+            <button id="btn-reload" class="btn btn-ghost btn-compact hide-beginner mobile-secondary" role="menuitem" title="从磁盘重新读取配置文件">重载</button>
+            <button id="btn-save-as" class="btn btn-ghost btn-compact hide-beginner mobile-secondary" role="menuitem" title="另存为新的配置文件">另存为</button>
+            <button id="btn-midi" class="btn btn-secondary btn-compact hide-beginner mobile-secondary" role="menuitem" title="导出多轨 MIDI (.mid)">导出 MIDI</button>
+            <button id="btn-import-lrc" class="btn btn-ghost btn-compact mobile-secondary" role="menuitem" title="导入或编辑 .lrc / .srt 歌词">导入歌词</button>
+          </div>
+        </div>
+        <button id="btn-save" class="btn btn-secondary btn-compact" title="保存配置到磁盘 (⌘S)">保存配置</button>
+
+        <select id="quality-select" class="select-input select-xs mobile-secondary hide-beginner" title="选择离线导出母带音质规格">
+          <option value="standard" selected>原生 48kHz / 16-bit WAV</option>
+          <option value="hires">Hi-Res 96k/24b FLAC (母带润色+升采样)</option>
+          <option value="master192">超清母带 192k/24b FLAC (母带润色+升采样)</option>
         </select>
-        <button id="btn-compile" class="btn btn-primary" title="离线编译导出无损母带音频">编译导出</button>
-        <button id="btn-import-lrc" class="btn btn-ghost" title="导入或编辑 .lrc / .srt 歌词">导入歌词</button>
-        <button id="btn-toggle-lyrics" class="btn btn-ghost" title="展开/收起右侧实时歌词栏">歌词栏</button>
-        <button id="btn-toggle-json" class="btn btn-ghost" title="展开/收起 JSON 配置文件面板">JSON</button>
+        <button id="btn-compile" class="btn btn-primary btn-compact" title="离线编译导出无损母带音频">编译导出</button>
+
+        <div class="seg-tabs drawer-tabs" title="右侧面板互斥切换">
+          <button id="btn-toggle-lyrics" class="seg-tab" title="展开/收起右侧实时歌词栏">歌词栏</button>
+          <button id="btn-toggle-chords" class="seg-tab" title="展开/收起和弦助手">和弦助手</button>
+          <button id="btn-toggle-json" class="seg-tab hide-beginner" title="展开/收起 JSON 配置文件面板">JSON</button>
+        </div>
+        <button type="button" id="btn-topbar-more" class="btn btn-ghost btn-compact topbar-more-btn" aria-expanded="false" title="展开或收起更多工具按钮">更多 ▾</button>
       </div>
+      <div id="topbar-more-popover" class="topbar-more-popover hidden" aria-label="更多工具与控制"></div>
     </header>
 
     <!-- Error / Status Toast Bar -->
     <div id="banner" class="banner hidden" role="alert"></div>
 
-    <!-- Arrangement Timeline (Multi-Track Matrix) -->
-    <section class="timeline-bar" aria-label="多轨段落编排时间轴">
+    <!-- Arrangement Timeline (Multi-Track Matrix + Automation) -->
+    <section class="timeline-bar" id="timeline-bar" aria-label="多轨段落编排时间轴">
       <div class="timeline-header">
         <div class="timeline-header-left">
           <span class="section-caption">多轨编排总览（点段落头跳播 · 双击循环 · 点音轨块切换样式）</span>
-          <button id="btn-toggle-matrix" class="btn btn-xs btn-ghost active" title="展开/折叠多轨编排块">多轨编排: 开</button>
-          <button id="btn-toggle-auto" class="btn btn-xs btn-ghost active" title="展开/折叠自动化曲线编辑器">自动化曲线: 开</button>
+          <button id="btn-toggle-matrix" class="btn btn-xs btn-ghost active hide-beginner" title="展开/折叠多轨编排块">多轨编排: 开</button>
+          <button id="btn-toggle-auto" class="btn btn-xs btn-ghost active hide-beginner" title="展开/折叠自动化曲线编辑器">自动化曲线: 开</button>
+          <button id="btn-auto-add-quick" class="btn btn-xs btn-ghost hidden hide-beginner" title="为当前选中轨道添加一条自动化曲线">+ 新增自动化轨</button>
         </div>
         <span id="song-meta" class="mono-muted">F minor · 72 bars · 2:17</span>
       </div>
-      <div id="timeline-track" class="timeline-track"></div>
-      <div id="arrangement-matrix" class="arrangement-matrix"></div>
+      <div class="timeline-scroll-wrap" id="timeline-scroll-wrap">
+        <div class="timeline-scroll" id="timeline-scroll">
+          <div id="timeline-track" class="timeline-track"></div>
+          <div id="arrangement-matrix" class="arrangement-matrix"></div>
+        </div>
+      </div>
       <div id="automation-panel" class="automation-panel">
         <div class="auto-toolbar">
           <div class="auto-toolbar-left">
@@ -99,15 +142,20 @@
 
     <!-- Main Studio Workspace -->
     <main class="workspace" id="workspace">
-      <!-- Left: 6-Track Mixer + Master Bus -->
+      <!-- Left: Smart Macro Rack + Mix Presets + Track Mixer + Master Bus -->
       <aside class="panel mixer-panel">
+        <div id="macro-panel" class="macro-panel">
+          <div id="macro-rack-slot"></div>
+          <div id="mix-preset-slot"></div>
+        </div>
+
         <div class="panel-head">
           <span class="panel-title">混音台</span>
-          <span class="panel-hint">点击轨道调音色与音序</span>
+          <span class="panel-hint" id="mixer-hint">点击轨道调音色与音序</span>
         </div>
         <div id="mixer-list" class="mixer-list"></div>
 
-        <div class="master-box">
+        <div class="master-box" id="master-box">
           <div class="panel-head compact">
             <span class="panel-title">母带与全局效果</span>
           </div>
@@ -115,55 +163,179 @@
         </div>
       </aside>
 
-      <!-- Center: Multi-Track Stems Waveforms + Channel Inspector + Pattern Sequencer -->
+      <!-- Center: Full-Width Main Stage (Plan B Studio / Plan C Mastering Console) -->
       <section class="editor-column">
-        <div class="panel waveform-panel hidden" id="waveform-panel">
+        <!-- Expert Pro Stage Switcher -->
+        <div class="pro-stage-bar hidden" id="pro-stage-bar">
+          <div class="seg-tabs" id="pro-stage-tabs">
+            <button class="seg-tab active" data-pro-tab="studio">编排与混音</button>
+            <button class="seg-tab" data-pro-tab="master">母带与声学仪表台</button>
+          </div>
+          <span class="mono-muted" id="pro-stage-hint">专家 Pro 工作台 · 实时声学分析与母带总线直控</span>
+        </div>
+
+        <!-- Stage A: Studio Arrangement / Waveforms / Inspector / Sequencer -->
+        <div id="studio-stage" class="studio-stage">
+          <div class="panel waveform-panel hidden" id="waveform-panel">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <span class="panel-title">多轨音频波形 (Audio Stems)</span>
+                <span id="stem-load-status" class="mono-muted">单击跳播 · 拖动创建选区循环</span>
+              </div>
+              <div class="panel-head-right">
+                <span id="region-readout" class="region-badge hidden"></span>
+                <button id="btn-clear-region" class="btn btn-xs btn-ghost hidden" title="清除选区循环">清除循环</button>
+                <div class="seg-tabs" id="waveform-zoom-tabs" title="多轨波形水平缩放">
+                  <button type="button" class="seg-tab active" data-zoom="1">1x</button>
+                  <button type="button" class="seg-tab" data-zoom="2">2x</button>
+                  <button type="button" class="seg-tab" data-zoom="4">4x</button>
+                </div>
+                <span class="tag-muted hide-sm">48 kHz 无损分轨</span>
+              </div>
+            </div>
+            <div id="waveform-lanes" class="waveform-lanes"></div>
+          </div>
+
+          <button type="button" id="btn-beginner-synth-toggle" class="btn btn-ghost beginner-synth-toggle hidden" aria-expanded="false">▸ 展开高级音色与 EQ 参数</button>
+
+          <div class="panel synth-panel" id="synth-panel">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <span id="active-track-name" class="panel-title">Rolling Bass</span>
+                <div class="seg-tabs" id="inspector-tabs">
+                  <button class="seg-tab active" data-insp="synth" id="insp-tab-first">合成器与发送</button>
+                  <button class="seg-tab" data-insp="eq">3 段 EQ</button>
+                  <button class="seg-tab" data-insp="sidechain">侧链塑形</button>
+                </div>
+              </div>
+              <div class="panel-head-right" id="track-send-quick">
+                <span class="tag-muted hide-sm">实时生效 · 拖动即听</span>
+              </div>
+            </div>
+            <div id="synth-grid" class="synth-grid"></div>
+          </div>
+
+          <button type="button" id="btn-beginner-pattern-toggle" class="btn btn-ghost beginner-synth-toggle hidden" aria-expanded="false">▸ 展开合成器音序器（可叠加鼓点与和弦）</button>
+
+          <div class="panel pattern-panel" id="pattern-panel">
+            <div class="panel-head">
+              <div class="panel-title-wrap">
+                <span class="panel-title">音序器</span>
+                <div class="seg-tabs" id="seq-mode-tabs">
+                  <button class="seg-tab active" data-seq-mode="all">全部音轨</button>
+                  <button class="seg-tab" data-seq-mode="single">单轨精调</button>
+                </div>
+                <div id="pattern-tabs" class="seg-tabs"></div>
+                <button type="button" id="btn-toggle-keysynth" class="btn btn-xs btn-ghost" title="开启电脑键盘即弹即录 (A–K 键) 与 Flashback 灵感回溯">🎹 键琴</button>
+              </div>
+              <div id="pattern-subbar" class="pattern-subbar"></div>
+            </div>
+            <div id="keysynth-bar" class="keysynth-bar hidden"></div>
+            <div id="pattern-editor" class="pattern-editor"></div>
+          </div>
+        </div>
+
+        <!-- Stage B (Plan C): Expert Pro Mastering & Acoustic Meter Console -->
+        <div id="master-console" class="panel master-console hidden">
           <div class="panel-head">
             <div class="panel-title-wrap">
-              <span class="panel-title">多轨音频波形 (Audio Stems)</span>
-              <span id="stem-load-status" class="mono-muted">点击波形任意位置即刻跳播</span>
+              <span class="panel-title">母带与声学仪表台</span>
+              <span class="tag-muted">实时估算响度 / 频谱 / 示波与母带总线</span>
             </div>
             <div class="panel-head-right">
-              <span class="tag-muted">48 kHz 无损分轨 · 与合成器同步混音</span>
+              <button type="button" id="btn-master-bypass" class="btn btn-xs btn-ghost active" title="实时 A/B 切换母带混响/延迟/饱和效果">效果已启用</button>
+              <button type="button" id="btn-web-midi" class="btn btn-xs btn-secondary" title="按需连接外接 USB/蓝牙 MIDI 键盘">接入 MIDI 键盘</button>
+              <span id="master-ref-badge" class="mono-muted hide-sm">目标: -14 LUFS 流媒体 · -8 LUFS 俱乐部</span>
             </div>
           </div>
-          <div id="waveform-lanes" class="waveform-lanes"></div>
-        </div>
 
-        <div class="panel synth-panel">
-          <div class="panel-head">
-            <div class="panel-title-wrap">
-              <span id="active-track-name" class="panel-title">Rolling Bass</span>
-              <div class="seg-tabs" id="inspector-tabs">
-                <button class="seg-tab active" data-insp="synth">合成器与发送</button>
-                <button class="seg-tab" data-insp="eq">3 段 EQ</button>
-                <button class="seg-tab" data-insp="sidechain">侧链塑形</button>
+          <div class="master-console-body">
+            <div class="meter-stats-row" id="master-console-stats">
+              <div class="meter-stat">
+                <span class="meter-stat-k">估算短时响度 (LUFS)</span>
+                <span class="meter-stat-v" id="mc-lufs">--.-</span>
+              </div>
+              <div class="meter-stat">
+                <span class="meter-stat-k">瞬时峰值 (Peak dBFS)</span>
+                <span class="meter-stat-v" id="mc-peak">--.-</span>
+              </div>
+              <div class="meter-stat">
+                <span class="meter-stat-k">动态峰值因子 (Crest)</span>
+                <span class="meter-stat-v" id="mc-crest">--.- dB</span>
+              </div>
+              <div class="meter-stat">
+                <span class="meter-stat-k">工程规格</span>
+                <span class="meter-stat-v" id="mc-spec">48kHz / Float32</span>
               </div>
             </div>
-            <div class="panel-head-right" id="track-send-quick">
-              <span class="tag-muted">实时生效 · 拖动即听</span>
-            </div>
-          </div>
-          <div id="synth-grid" class="synth-grid"></div>
-        </div>
 
-        <div class="panel pattern-panel">
-          <div class="panel-head">
-            <div class="panel-title-wrap">
-              <span class="panel-title">音序器</span>
-              <div class="seg-tabs" id="seq-mode-tabs">
-                <button class="seg-tab active" data-seq-mode="all">全部音轨</button>
-                <button class="seg-tab" data-seq-mode="single">单轨精调</button>
+            <div class="meter-card">
+              <div class="meter-card-head">
+                <span class="meter-title">滚动估算响度历史 (Rolling Est. LUFS)</span>
+                <span class="mono-muted">琥珀线 -8 LUFS 俱乐部 · 青绿线 -14 LUFS 流媒体</span>
               </div>
-              <div id="pattern-tabs" class="seg-tabs"></div>
+              <canvas id="master-lufs-canvas" class="meter-canvas meter-canvas-tall"></canvas>
             </div>
-            <div id="pattern-subbar" class="pattern-subbar"></div>
+
+            <div class="meter-dual-grid">
+              <div class="meter-card">
+                <div class="meter-card-head">
+                  <span class="meter-title">动态频谱分析 (FFT Spectrum)</span>
+                  <span class="mono-muted">20Hz – 20kHz</span>
+                </div>
+                <canvas id="master-spectrum-canvas" class="meter-canvas"></canvas>
+              </div>
+              <div class="meter-card">
+                <div class="meter-card-head">
+                  <span class="meter-title">实时波形示波 (Scope)</span>
+                  <span class="mono-muted">Time Domain</span>
+                </div>
+                <canvas id="master-scope-canvas" class="meter-canvas"></canvas>
+              </div>
+            </div>
+
+            <div class="meter-card stereo-meter-card">
+              <div class="meter-card-head">
+                <span class="meter-title">立体声矢量示波器 &amp; 相位相关性 (Lissajous XY / Phase)</span>
+                <span id="web-midi-status" class="mono-muted">L/R 双通道</span>
+              </div>
+              <div class="stereo-meter-grid">
+                <canvas id="master-lissajous-canvas" class="meter-canvas lissajous-canvas"></canvas>
+                <div class="phase-panel">
+                  <div class="phase-head">
+                    <span class="meter-stat-k">实时相位相关性 (Phase Correlation)</span>
+                    <span id="phase-corr-val" class="mono-val phase-val">--</span>
+                  </div>
+                  <div class="phase-track" id="phase-corr-track">
+                    <div class="phase-zones">
+                      <span class="phase-zone neg"></span>
+                      <span class="phase-zone warn"></span>
+                      <span class="phase-zone pos"></span>
+                    </div>
+                    <div class="phase-needle" id="phase-corr-needle"></div>
+                  </div>
+                  <div class="phase-scale mono-muted">
+                    <span>-1.0 反相</span>
+                    <span>0 宽声场</span>
+                    <span>+1.0 单声道</span>
+                  </div>
+                  <div class="phase-hint mono-muted">建议俱乐部母带保持 +0.2 以上，低频避免反相抵消。</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="meter-card">
+              <div class="meter-card-head">
+                <span class="meter-title">母带总线快捷推子</span>
+                <span class="mono-muted">与左侧混音台实时双向同步</span>
+              </div>
+              <div id="master-console-faders" class="master-console-faders"></div>
+            </div>
           </div>
-          <div id="pattern-editor" class="pattern-editor"></div>
         </div>
       </section>
 
-      <!-- Right (Variant B): Real-Time Scrolling .lrc Lyrics Panel -->
+      <!-- Right (Mutually Exclusive Drawer A): Real-Time Scrolling .lrc Lyrics Panel -->
       <aside class="panel lyrics-panel hidden" id="lyrics-panel">
         <div class="panel-head">
           <div class="panel-title-wrap">
@@ -183,7 +355,19 @@
         </div>
       </aside>
 
-      <!-- Right (Collapsible): Raw JSON Config Editor -->
+      <!-- Right (Mutually Exclusive Drawer B): Chord Progression Assistant -->
+      <aside class="panel chords-panel hidden" id="chords-panel">
+        <div class="panel-head">
+          <div class="panel-title-wrap">
+            <span class="panel-title">和弦助手</span>
+            <span id="chords-key-pill" class="lrc-pill">F minor</span>
+          </div>
+          <span class="mono-muted">点击试听 · 一键写入</span>
+        </div>
+        <div id="chords-body" class="chords-body"></div>
+      </aside>
+
+      <!-- Right (Mutually Exclusive Drawer C): Raw JSON Config Editor -->
       <aside class="panel json-panel hidden" id="json-panel">
         <div class="panel-head">
           <span class="panel-title">配置文件 (JSON)</span>
@@ -211,6 +395,7 @@
         <div id="compile-status-text" class="mono-muted">准备编译...</div>
       </div>
       <div id="compile-result" class="compile-result hidden">
+        <div id="compile-warnings" class="compile-warnings hidden"></div>
         <div class="compile-stats" id="compile-stats"></div>
         <audio id="compile-audio" controls class="compile-audio"></audio>
         <div class="compile-links" id="compile-links"></div>
@@ -234,10 +419,93 @@
         </div>
         <textarea id="lrc-modal-textarea" class="json-textarea lrc-textarea" spellcheck="false" placeholder="[00:14.20]Midnight glass on the edge of the sky"></textarea>
         <div class="lrc-modal-actions">
-          <span id="lrc-modal-hint" class="mono-muted">保存后同步写入 stems/&lt;slug&gt;/lyrics.lrc 并随 ⌘S 关联到当前歌曲</span>
+          <span id="lrc-modal-hint" class="mono-muted">保存后同步写入歌词文件并随 ⌘S 关联到当前歌曲</span>
           <div class="topbar-group">
             <button id="btn-lrc-cancel" class="btn btn-xs btn-ghost">取消</button>
             <button id="btn-lrc-apply" class="btn btn-xs btn-primary">应用并保存歌词</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save As Modal (Replaces window.prompt) -->
+  <div id="save-as-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="save-as-modal-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-head">
+        <span class="panel-title" id="save-as-modal-title">另存为新歌曲配置</span>
+        <button type="button" id="btn-close-save-as" class="btn btn-xs btn-ghost">关闭</button>
+      </div>
+      <form id="save-as-form" class="modal-form" novalidate>
+        <label class="modal-field">
+          <span class="modal-label">配置文件名（Slug，英文/数字/短横线/下划线，无需 .json）</span>
+          <input id="save-as-slug" type="text" class="text-input" placeholder="my-track-v2" autocomplete="off" />
+        </label>
+        <label class="modal-field">
+          <span class="modal-label">显示标题（可选，留空自动附带后缀）</span>
+          <input id="save-as-title" type="text" class="text-input" placeholder="My Track (v2)" autocomplete="off" />
+        </label>
+        <div id="save-as-overwrite-wrap" class="modal-warn hidden">
+          <div class="modal-warn-text">⚠ 同名歌曲已存在，继续将覆盖原文件</div>
+          <label class="modal-confirm-check">
+            <input type="checkbox" id="save-as-overwrite-check" />
+            <span>我已知晓，确认覆盖原文件</span>
+          </label>
+        </div>
+        <div id="save-as-error" class="modal-error hidden"></div>
+        <div class="modal-actions">
+          <span class="mono-muted" id="save-as-preview">songs/...json</span>
+          <div class="topbar-group">
+            <button type="button" id="btn-save-as-cancel" class="btn btn-xs btn-ghost">取消</button>
+            <button type="submit" id="btn-save-as-confirm" class="btn btn-xs btn-primary">确认另存为</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Add Automation Lane Modal (Replaces window.prompt) -->
+  <div id="auto-add-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="auto-add-modal-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-head">
+        <span class="panel-title" id="auto-add-modal-title">新增自动化曲线轨</span>
+        <button type="button" id="btn-close-auto-add" class="btn btn-xs btn-ghost">关闭</button>
+      </div>
+      <form id="auto-add-form" class="modal-form">
+        <label class="modal-field">
+          <span class="modal-label">目标轨道</span>
+          <select id="auto-add-track" class="select-input"></select>
+        </label>
+        <label class="modal-field">
+          <span class="modal-label">自动化参数</span>
+          <select id="auto-add-param" class="select-input"></select>
+        </label>
+        <div class="mono-muted" id="auto-add-desc">将在整首歌曲时间轴上创建 2 个初始控制点，随后可单击曲线加点或拖动微调。</div>
+        <div class="modal-actions">
+          <span></span>
+          <div class="topbar-group">
+            <button type="button" id="btn-auto-add-cancel" class="btn btn-xs btn-ghost">取消</button>
+            <button type="submit" id="btn-auto-add-confirm" class="btn btn-xs btn-primary">创建自动化轨</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Unified Dark Hardware Confirm Modal (Replaces window.confirm) -->
+  <div id="confirm-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-head">
+        <span class="panel-title" id="confirm-modal-title">确认操作</span>
+        <button type="button" id="btn-close-confirm" class="btn btn-xs btn-ghost">关闭</button>
+      </div>
+      <div class="modal-form">
+        <div id="confirm-modal-message" class="confirm-message"></div>
+        <div class="modal-actions">
+          <span></span>
+          <div class="topbar-group">
+            <button type="button" id="btn-confirm-cancel" class="btn btn-xs btn-ghost">取消</button>
+            <button type="button" id="btn-confirm-ok" class="btn btn-xs btn-primary">确认继续</button>
           </div>
         </div>
       </div>

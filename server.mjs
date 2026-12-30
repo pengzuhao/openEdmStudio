@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import {
   validateSong,
   sanitizeSlug,
+  isValidSongSlug,
+  songHasEffectiveNotes,
   computeTotalBars,
   computeSongDurationSec
 } from './lib/schema.mjs';
@@ -74,6 +76,51 @@ function safeResolve(baseDir, relPath) {
   return full;
 }
 
+async function resolveNearestReal(targetPath) {
+  let current = targetPath;
+  const missing = [];
+  while (true) {
+    try {
+      const real = await fs.realpath(current);
+      return missing.length ? path.join(real, ...missing.reverse()) : real;
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') {
+        return null;
+      }
+      // Reject dangling symlinks rather than falling back to parent dir
+      try {
+        const lst = await fs.lstat(current);
+        if (lst.isSymbolicLink()) return null;
+      } catch (lerr) {
+        if (lerr.code !== 'ENOENT' && lerr.code !== 'ENOTDIR') return null;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return null;
+      }
+      missing.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+async function safeResolveReal(baseDir, relPath) {
+  const full = safeResolve(baseDir, relPath);
+  if (!full) return null;
+  let realBase;
+  try {
+    realBase = await fs.realpath(baseDir);
+  } catch {
+    return null;
+  }
+  const realTarget = await resolveNearestReal(full);
+  if (!realTarget) return null;
+  if (realTarget !== realBase && !realTarget.startsWith(realBase + path.sep)) {
+    return null;
+  }
+  return realTarget;
+}
+
 async function serveStaticFile(res, filePath) {
   try {
     const stat = await fs.stat(filePath);
@@ -136,7 +183,37 @@ async function listSongs() {
   return items;
 }
 
+function parseWavHeader(buf) {
+  if (!buf || buf.length < 44) return null;
+  if (buf.subarray(0, 4).toString('ascii') !== 'RIFF') return null;
+  if (buf.subarray(8, 12).toString('ascii') !== 'WAVE') return null;
+  let offset = 12;
+  while (offset + 8 <= buf.length) {
+    const chunkId = buf.subarray(offset, offset + 4).toString('ascii');
+    const chunkSize = buf.readUInt32LE(offset + 4);
+    if (chunkId === 'fmt ') {
+      if (offset + 8 + 16 > buf.length || chunkSize < 16) return null;
+      const sampleRate = buf.readUInt32LE(offset + 12);
+      const bitsPerSample = buf.readUInt16LE(offset + 22);
+      if (!sampleRate || !bitsPerSample) return null;
+      return { sampleRate, bitsPerSample };
+    }
+    offset += 8 + chunkSize + (chunkSize & 1);
+  }
+  return null;
+}
+
+function formatWavMasterSpec(wavInfo) {
+  const rateKhz = wavInfo.sampleRate % 1000 === 0
+    ? String(wavInfo.sampleRate / 1000)
+    : (wavInfo.sampleRate / 1000).toFixed(1).replace(/\.0$/, '');
+  return `${rateKhz} kHz / ${wavInfo.bitsPerSample}-bit PCM WAV`;
+}
+
 async function runFfmpeg(args, timeout = 180000) {
+  if (process.env.OPENEDM_DISABLE_FFMPEG === '1') {
+    return { ok: false, error: 'ffmpeg 不可用（测试环境已禁用）' };
+  }
   const candidates = ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg'];
   let lastErr = null;
   for (const bin of candidates) {
@@ -182,6 +259,7 @@ async function renderHighResMasters(srcWavPath, outBaseNoExt, targetRate, { want
   // Fallback filter if ffmpeg lacks libsoxr
   const fallbackFilter = masterFilter.replace(':resampler=soxr:precision=28', '');
 
+  let usedFallbackResampler = false;
   let fRes = await runFfmpeg([
     '-i', srcWavPath,
     '-af', masterFilter,
@@ -192,6 +270,7 @@ async function renderHighResMasters(srcWavPath, outBaseNoExt, targetRate, { want
     flacOut
   ], 180000);
   if (!fRes.ok) {
+    usedFallbackResampler = true;
     fRes = await runFfmpeg([
       '-i', srcWavPath,
       '-af', fallbackFilter,
@@ -217,6 +296,7 @@ async function renderHighResMasters(srcWavPath, outBaseNoExt, targetRate, { want
 
   return {
     ok: true,
+    fallbackNote: usedFallbackResampler ? 'ffmpeg 缺少 libsoxr，已回退至标准重采样' : null,
     flacPath: flacOut,
     flacBytes: flacStat.size,
     wavPath: wavStat ? wavOut : null,
@@ -239,7 +319,12 @@ export function createStudioServer(options = {}) {
         return sendJson(res, 403, { error: 'Forbidden: loopback Host required' });
       }
       const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
-      const pathname = decodeURIComponent(url.pathname);
+      let pathname;
+      try {
+        pathname = decodeURIComponent(url.pathname);
+      } catch {
+        return sendJson(res, 400, { error: 'Invalid URL encoding' });
+      }
 
       // API: list songs
       if (req.method === 'GET' && pathname === '/api/songs') {
@@ -266,7 +351,13 @@ export function createStudioServer(options = {}) {
 
       // API: save song config
       if (req.method === 'PUT' && pathname.startsWith('/api/songs/')) {
-        const slug = sanitizeSlug(pathname.slice('/api/songs/'.length));
+        const rawSlug = pathname.slice('/api/songs/'.length);
+        if (!isValidSongSlug(rawSlug)) {
+          return sendJson(res, 400, {
+            error: '非法文件名：仅允许字母、数字、短横线与下划线（不能包含空格、符号或路径分隔符）'
+          });
+        }
+        const slug = rawSlug;
         const buf = await readBodyBuffer(req, 5 * 1024 * 1024);
         let song;
         try {
@@ -300,7 +391,8 @@ export function createStudioServer(options = {}) {
         const durationSec = url.searchParams.get('durationSec') || '';
 
         const wavBuf = await readBodyBuffer(req, 250 * 1024 * 1024);
-        if (wavBuf.length < 44 || wavBuf.subarray(0, 4).toString('ascii') !== 'RIFF') {
+        const wavInfo = parseWavHeader(wavBuf);
+        if (!wavInfo) {
           return sendJson(res, 400, { error: '无效的 WAV 音频数据' });
         }
 
@@ -321,7 +413,7 @@ export function createStudioServer(options = {}) {
         let primaryPath = baseWavPath;
         let primaryUrl = `/exports/${encodeURIComponent(baseWavFile)}`;
         let primaryBytes = wavBuf.length;
-        let masterSpec = '48 kHz / 16-bit PCM WAV';
+        let masterSpec = formatWavMasterSpec(wavInfo);
         let masterNote = null;
 
         if (quality === 'hires' || quality === 'master192') {
@@ -342,6 +434,7 @@ export function createStudioServer(options = {}) {
             masterSpec = quality === 'master192'
               ? '192 kHz / 24-bit 超清母带 FLAC（空间声场精修）'
               : '96 kHz / 24-bit Hi-Res FLAC（空间声场精修）';
+            if (hr.fallbackNote) masterNote = hr.fallbackNote;
             if (hr.wavPath) {
               finalWavFile = `${slug}-${tag}.wav`;
               finalWavPath = hr.wavPath;
@@ -362,7 +455,7 @@ export function createStudioServer(options = {}) {
           let lrcContent = songObj?.lyrics?.content || '';
           if (!lrcContent && songObj?.lyrics?.src?.startsWith('/stems/')) {
             const rel = songObj.lyrics.src.slice('/stems/'.length);
-            const srcPath = safeResolve(STEMS_DIR, rel);
+            const srcPath = await safeResolveReal(STEMS_DIR, rel);
             if (srcPath) lrcContent = await fs.readFile(srcPath, 'utf8').catch(() => '');
           }
           if (lrcContent.trim()) {
@@ -434,16 +527,55 @@ export function createStudioServer(options = {}) {
         return sendJson(res, 200, result);
       }
 
-      // API: save .lrc lyrics file into stems/<slug>/lyrics.lrc
+      // API: save .lrc lyrics file (in-place when song already configures /stems/*.lrc)
       if (req.method === 'PUT' && pathname.startsWith('/api/lyrics/')) {
-        const slug = sanitizeSlug(pathname.slice('/api/lyrics/'.length));
+        const rawSlug = pathname.slice('/api/lyrics/'.length);
+        if (!isValidSongSlug(rawSlug)) {
+          return sendJson(res, 400, {
+            error: '非法歌曲标识：仅允许字母、数字、下划线与短横线'
+          });
+        }
+        const slug = rawSlug;
         const buf = await readBodyBuffer(req, 1024 * 1024);
         const text = buf.toString('utf8');
-        const dir = path.join(STEMS_DIR, slug);
-        await fs.mkdir(dir, { recursive: true });
-        const filePath = path.join(dir, 'lyrics.lrc');
+
+        let filePath = null;
+        let outSrc = null;
+        try {
+          const songRaw = await fs.readFile(path.join(SONGS_DIR, `${slug}.json`), 'utf8');
+          const songObj = JSON.parse(songRaw);
+          const existingSrc = typeof songObj?.lyrics?.src === 'string' ? songObj.lyrics.src.trim() : '';
+          if (existingSrc.startsWith('/stems/')) {
+            const rawRel = existingSrc.slice('/stems/'.length).split(/[?#]/)[0];
+            let decodedRel = null;
+            try {
+              decodedRel = decodeURIComponent(rawRel);
+            } catch {}
+            if (decodedRel && !decodedRel.includes('\0')) {
+              const syntaxResolved = safeResolve(STEMS_DIR, decodedRel);
+              if (syntaxResolved && syntaxResolved !== STEMS_DIR && path.extname(syntaxResolved).toLowerCase() === '.lrc') {
+                const resolved = await safeResolveReal(STEMS_DIR, decodedRel);
+                if (!resolved) {
+                  return sendJson(res, 403, { error: '歌词路径越界或指向非法软链接' });
+                }
+                const realStems = await fs.realpath(STEMS_DIR).catch(() => STEMS_DIR);
+                if (resolved !== realStems && path.extname(resolved).toLowerCase() === '.lrc') {
+                  filePath = resolved;
+                  outSrc = existingSrc;
+                }
+              }
+            }
+          }
+        } catch {}
+
+        if (!filePath) {
+          filePath = path.join(STEMS_DIR, slug, 'lyrics.lrc');
+          outSrc = `/stems/${slug}/lyrics.lrc`;
+        }
+
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
         await fs.writeFile(filePath, text, 'utf8');
-        return sendJson(res, 200, { ok: true, slug, src: `/stems/${slug}/lyrics.lrc`, path: filePath });
+        return sendJson(res, 200, { ok: true, slug, src: outSrc, path: filePath });
       }
 
       // API: headless render error callback (for CLI compile)
@@ -474,6 +606,7 @@ export function createStudioServer(options = {}) {
           return sendJson(res, 400, { error: '配置校验失败，无法导出 MIDI', errors: validation.errors });
         }
         await ensureDirs();
+        const hasNotes = songHasEffectiveNotes(song);
         const midiBytes = exportSongToMidi(song);
         const midiFile = `${slug}.mid`;
         const midiPath = path.join(EXPORTS_DIR, midiFile);
@@ -484,7 +617,8 @@ export function createStudioServer(options = {}) {
           midiFile,
           midiPath,
           midiUrl: `/exports/${encodeURIComponent(midiFile)}`,
-          midiBytes: midiBytes.length
+          midiBytes: midiBytes.length,
+          hasNotes
         });
       }
 
@@ -508,21 +642,21 @@ export function createStudioServer(options = {}) {
 
       // Static: /stems/*
       if (req.method === 'GET' && pathname.startsWith('/stems/')) {
-        const target = safeResolve(STEMS_DIR, pathname.slice('/stems/'.length));
+        const target = await safeResolveReal(STEMS_DIR, pathname.slice('/stems/'.length));
         if (target && await serveStaticFile(res, target)) return;
         return sendJson(res, 404, { error: '分轨文件不存在' });
       }
 
       // Static: /exports/*
       if (req.method === 'GET' && pathname.startsWith('/exports/')) {
-        const target = safeResolve(EXPORTS_DIR, pathname.slice('/exports/'.length));
+        const target = await safeResolveReal(EXPORTS_DIR, pathname.slice('/exports/'.length));
         if (target && await serveStaticFile(res, target)) return;
         return sendJson(res, 404, { error: '导出文件不存在' });
       }
 
       // Static: /lib/*
       if (req.method === 'GET' && pathname.startsWith('/lib/')) {
-        const target = safeResolve(LIB_DIR, pathname.slice('/lib/'.length));
+        const target = await safeResolveReal(LIB_DIR, pathname.slice('/lib/'.length));
         if (target && await serveStaticFile(res, target)) return;
         return sendJson(res, 404, { error: '模块文件不存在' });
       }
@@ -530,7 +664,7 @@ export function createStudioServer(options = {}) {
       // Static: public/*
       if (req.method === 'GET') {
         const rel = pathname === '/' ? 'index.html' : pathname;
-        const target = safeResolve(PUBLIC_DIR, rel);
+        const target = await safeResolveReal(PUBLIC_DIR, rel);
         if (target && await serveStaticFile(res, target)) return;
       }
 

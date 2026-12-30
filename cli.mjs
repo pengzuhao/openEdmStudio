@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   validateSong,
   sanitizeSlug,
+  songHasEffectiveNotes,
   computeTotalBars,
   computeSongDurationSec
 } from './lib/schema.mjs';
@@ -23,18 +24,57 @@ const CHROME_CANDIDATES = [
   'chromium'
 ];
 
+const VALID_QUALITIES = new Set(['standard', 'hires', 'master192']);
+
+function parseCliArgs(argv) {
+  const positional = [];
+  let quality = 'standard';
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--quality=')) {
+      quality = a.slice('--quality='.length).trim().toLowerCase();
+    } else if (a === '--quality') {
+      if (i + 1 >= argv.length) {
+        throw new Error('--quality 缺少参数值（可选: standard | hires | master192）');
+      }
+      quality = String(argv[++i]).trim().toLowerCase();
+    } else {
+      positional.push(a);
+    }
+  }
+  if (!VALID_QUALITIES.has(quality)) {
+    throw new Error(`无效的 --quality 参数: "${quality}"（可选: standard | hires | master192）`);
+  }
+  return { positional, quality };
+}
+
 async function resolveSongPath(input) {
   if (!input) {
     throw new Error('请指定歌曲配置文件路径，例如: songs/neon-protocol.json');
   }
+  const tried = [];
   const direct = path.resolve(process.cwd(), input);
+  tried.push(direct);
   try {
     await fs.access(direct);
     return direct;
   } catch {}
-  const inSongs = path.join(SONGS_DIR, input.endsWith('.json') ? input : `${input}.json`);
-  await fs.access(inSongs);
-  return inSongs;
+
+  const relNorm = input.replace(/^\.\//, '');
+  const looksLikeSongsRel = relNorm.startsWith('songs/') || relNorm.startsWith(`songs${path.sep}`);
+  if (!path.isAbsolute(input)) {
+    const relName = looksLikeSongsRel ? relNorm.slice('songs/'.length) : input;
+    const inSongs = path.join(SONGS_DIR, relName.endsWith('.json') ? relName : `${relName}.json`);
+    if (inSongs !== direct) {
+      tried.push(inSongs);
+      try {
+        await fs.access(inSongs);
+        return inSongs;
+      } catch {}
+    }
+  }
+
+  throw new Error(`找不到歌曲配置文件: ${input}（已查找: ${tried.join(', ')}）`);
 }
 
 async function loadAndValidate(filePath) {
@@ -77,6 +117,9 @@ async function cmdMidi(arg) {
   const filePath = await resolveSongPath(arg);
   const song = await loadAndValidate(filePath);
   const slug = sanitizeSlug(path.basename(filePath, '.json'));
+  if (!songHasEffectiveNotes(song)) {
+    console.warn('WARN: 当前歌曲仅含音频分轨或无有效合成器音符，导出的 MIDI 不包含音符事件');
+  }
   await fs.mkdir(EXPORTS_DIR, { recursive: true });
   const bytes = exportSongToMidi(song);
   const outPath = path.join(EXPORTS_DIR, `${slug}.mid`);
@@ -84,7 +127,7 @@ async function cmdMidi(arg) {
   console.log(`MIDI exported: ${outPath} (${bytes.length} bytes)`);
 }
 
-async function cmdCompile(arg) {
+async function cmdCompile(arg, quality = 'standard') {
   const filePath = await resolveSongPath(arg);
   const song = await loadAndValidate(filePath);
   const slug = sanitizeSlug(path.basename(filePath, '.json'));
@@ -113,9 +156,9 @@ async function cmdCompile(arg) {
 
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
-  const renderUrl = `http://127.0.0.1:${port}/render.html?slug=${encodeURIComponent(slug)}&mp3=1`;
+  const renderUrl = `http://127.0.0.1:${port}/render.html?slug=${encodeURIComponent(slug)}&mp3=1&quality=${encodeURIComponent(quality)}`;
 
-  console.log(`Compiling "${song.title}" (${song.bpm} BPM, ${computeTotalBars(song)} bars) via Web Audio OfflineAudioContext...`);
+  console.log(`Compiling "${song.title}" (${song.bpm} BPM, ${computeTotalBars(song)} bars, quality=${quality}) via Web Audio OfflineAudioContext...`);
 
   const chrome = spawn(chromeBin, [
     '--headless=new',
@@ -148,27 +191,45 @@ async function cmdCompile(arg) {
   }
 
   // Also emit MIDI alongside compiled audio
+  if (!songHasEffectiveNotes(song)) {
+    console.warn('WARN: 当前歌曲仅含音频分轨或无有效合成器音符，导出的 MIDI 不包含音符事件');
+  }
   const midiBytes = exportSongToMidi(song);
   const midiPath = path.join(EXPORTS_DIR, `${slug}.mid`);
   await fs.writeFile(midiPath, midiBytes);
 
-  console.log(`WAV compiled:  ${result.wavPath} (${(result.wavBytes / 1024 / 1024).toFixed(2)} MB, Peak ${result.peakDb} dBFS, RMS ${result.rmsDb} dBFS)`);
+  if (result.masterNote) {
+    console.warn(`WARN: 高解析度母带降级 (${result.masterNote})，实际输出规格: ${result.masterSpec || quality}`);
+  }
+  if (result.mp3Note) {
+    console.warn(`WARN: MP3 转码降级 (${result.mp3Note})，实际输出规格: ${result.masterSpec || quality}`);
+  }
+  if (result.flacPath) {
+    console.log(`FLAC compiled: ${result.flacPath} (${(result.flacBytes / 1024 / 1024).toFixed(2)} MB, ${result.masterSpec || quality})`);
+  }
+  if (result.wavPath) {
+    console.log(`WAV compiled:  ${result.wavPath} (${(result.wavBytes / 1024 / 1024).toFixed(2)} MB, Peak ${result.peakDb} dBFS, RMS ${result.rmsDb} dBFS${result.masterSpec ? `, ${result.masterSpec}` : ''})`);
+  }
   if (result.mp3Path) {
     console.log(`MP3 compiled:  ${result.mp3Path} (${(result.mp3Bytes / 1024 / 1024).toFixed(2)} MB)`);
+  }
+  if (result.lrcPath) {
+    console.log(`LRC exported:  ${result.lrcPath}`);
   }
   console.log(`MIDI exported: ${midiPath} (${midiBytes.length} bytes)`);
 }
 
-const [cmd, target] = process.argv.slice(2);
 try {
+  const { positional, quality } = parseCliArgs(process.argv.slice(2));
+  const [cmd, target] = positional;
   if (cmd === 'validate') await cmdValidate(target);
   else if (cmd === 'midi') await cmdMidi(target);
-  else if (cmd === 'compile') await cmdCompile(target);
+  else if (cmd === 'compile') await cmdCompile(target, quality);
   else {
     console.log('Usage:');
     console.log('  node cli.mjs validate <songs/name.json>');
     console.log('  node cli.mjs midi     <songs/name.json>');
-    console.log('  node cli.mjs compile  <songs/name.json>');
+    console.log('  node cli.mjs compile  <songs/name.json> [--quality=standard|hires|master192]');
     process.exit(cmd ? 1 : 0);
   }
 } catch (err) {

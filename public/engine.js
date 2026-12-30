@@ -3,7 +3,7 @@
 // real-time playback (AudioContext) and 48kHz offline WAV compilation (OfflineAudioContext)
 // sound identical and render a full track in ~1-2 seconds.
 
-import { noteToFreq, computeTotalBars, computeSongDurationSec, TRACK_IDS, evaluateAutomation } from '/lib/schema.mjs';
+import { noteToFreq, computeTotalBars, computeSongDurationSec, TRACK_IDS, evaluateAutomation, evaluateAutomationLane } from '/lib/schema.mjs';
 import { encodeWavFromChannels, encodeWav24FromChannels, analyzeAudioStats } from '/lib/wav.mjs';
 
 const STEM_ARRAYBUF_CACHE = new Map();
@@ -28,10 +28,11 @@ export function computeBufferPeaks(audioBuffer, numBars = 240) {
     peaks[i] = p;
     if (p > maxVal) maxVal = p;
   }
-  const scale = maxVal > 0.15 ? 1 / maxVal : 1;
+  const scale = maxVal > 0.02 ? Math.min(4.5, 1 / maxVal) : 1;
   for (let i = 0; i < numBars; i++) {
     peaks[i] = Math.min(1, peaks[i] * scale);
   }
+  peaks.peakDb = Number((20 * Math.log10(Math.max(maxVal, 1e-6))).toFixed(1));
   return peaks;
 }
 
@@ -597,6 +598,10 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
   masterGain.gain.value = clamp(masterCfg.gain ?? 0.9, 0, 1.4);
 
   let analyser = null;
+  let leftAnalyser = null;
+  let rightAnalyser = null;
+  let masterBypass = false;
+  let lastMasterDriveKey = Math.round(clamp(masterCfg.drive ?? (isStemProject ? 0 : 0.14), 0, 1) * 100);
   masterSum.connect(masterHp);
   masterHp.connect(masterDrive);
   masterDrive.connect(masterSubWarm);
@@ -612,6 +617,17 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
     analyser.smoothingTimeConstant = 0.78;
     masterGain.connect(analyser);
     analyser.connect(ctx.destination);
+
+    const splitter = ctx.createChannelSplitter(2);
+    leftAnalyser = ctx.createAnalyser();
+    leftAnalyser.fftSize = 512;
+    leftAnalyser.smoothingTimeConstant = 0.65;
+    rightAnalyser = ctx.createAnalyser();
+    rightAnalyser.fftSize = 512;
+    rightAnalyser.smoothingTimeConstant = 0.65;
+    masterGain.connect(splitter);
+    splitter.connect(leftAnalyser, 0);
+    splitter.connect(rightAnalyser, 1);
   } else {
     masterGain.connect(ctx.destination);
   }
@@ -829,6 +845,7 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
   const graph = {
     ctx,
     masterGain,
+    satShaper: masterDrive,
     reverbReturn,
     delayReturn,
     delayL,
@@ -839,13 +856,47 @@ export function createAudioGraph(ctx, song, { enableAnalyser = false } = {}) {
     audioChannels,
     voices,
     analyser,
+    leftAnalyser,
+    rightAnalyser,
+    setMasterBypass(bypassed, currentSong = song, now = ctx.currentTime) {
+      masterBypass = Boolean(bypassed);
+      const t = Math.max(0, now);
+      const tc = 0.02;
+      const m = currentSong?.master || {};
+      if (masterBypass) {
+        reverbReturn.gain.setTargetAtTime(0, t, tc);
+        delayReturn.gain.setTargetAtTime(0, t, tc);
+        masterDrive.curve = makeSaturationCurve(0);
+        lastMasterDriveKey = 0;
+      } else {
+        reverbReturn.gain.setTargetAtTime(clamp(m.reverbReturn ?? 0.62, 0, 1.5), t, tc);
+        delayReturn.gain.setTargetAtTime(clamp(m.delayReturn ?? 0.52, 0, 1.5), t, tc);
+        const drv = clamp(m.drive ?? (isStemProject ? 0 : 0.14), 0, 1);
+        const drvKey = Math.round(drv * 100);
+        if (drvKey !== lastMasterDriveKey) {
+          masterDrive.curve = makeSaturationCurve(drv);
+          lastMasterDriveKey = drvKey;
+        }
+      }
+    },
     syncFromSong(currentSong, now = ctx.currentTime) {
       const m = currentSong.master || {};
       const t = Math.max(0, now);
       const tc = 0.02;
       masterGain.gain.setTargetAtTime(clamp(m.gain ?? 0.9, 0, 1.4), t, tc);
-      reverbReturn.gain.setTargetAtTime(clamp(m.reverbReturn ?? 0.62, 0, 1.5), t, tc);
-      delayReturn.gain.setTargetAtTime(clamp(m.delayReturn ?? 0.52, 0, 1.5), t, tc);
+      if (masterBypass) {
+        reverbReturn.gain.setTargetAtTime(0, t, tc);
+        delayReturn.gain.setTargetAtTime(0, t, tc);
+      } else {
+        reverbReturn.gain.setTargetAtTime(clamp(m.reverbReturn ?? 0.62, 0, 1.5), t, tc);
+        delayReturn.gain.setTargetAtTime(clamp(m.delayReturn ?? 0.52, 0, 1.5), t, tc);
+        const drv = clamp(m.drive ?? (isStemProject ? 0 : 0.14), 0, 1);
+        const drvKey = Math.round(drv * 100);
+        if (drvKey !== lastMasterDriveKey) {
+          masterDrive.curve = makeSaturationCurve(drv);
+          lastMasterDriveKey = drvKey;
+        }
+      }
       const fb = clamp(m.delayFeedback ?? 0.42, 0, 0.78);
       delayFbL.gain.setTargetAtTime(fb, t, tc);
       delayFbR.gain.setTargetAtTime(fb, t, tc);
@@ -1327,16 +1378,23 @@ function applyChannelAutomation(graph, song, exactBar, time) {
 
   for (const lane of song.automation) {
     if (!lane || lane.enabled === false) continue;
-    const val = evaluateAutomation(song, lane.track, lane.param, exactBar);
+    const scope = lane.scope;
+    const val = scope
+      ? evaluateAutomationLane(lane, exactBar)
+      : evaluateAutomation(song, lane.track, lane.param, exactBar);
     if (val === null) continue;
-    if (lane.track === 'master') {
+
+    if (scope === 'master' || (!scope && lane.track === 'master')) {
+      if (lane.track !== 'master') continue;
       if (lane.param === 'gain') graph.masterGain.gain.setTargetAtTime(clamp(val, 0, 1.4), time, 0.02);
       else if (lane.param === 'reverb') graph.reverbReturn.gain.setTargetAtTime(clamp(val, 0, 1.5), time, 0.02);
       else if (lane.param === 'delay') graph.delayReturn.gain.setTargetAtTime(clamp(val, 0, 1.5), time, 0.02);
       continue;
     }
-    const audioCh = graph.audioChannels?.[lane.track];
-    if (audioCh) {
+
+    const applyAudio = () => {
+      const audioCh = graph.audioChannels?.[lane.track];
+      if (!audioCh) return false;
       const at = audioTracks.find((x) => x.id === lane.track);
       const audible = at && !at.muted && (!anySolo || Boolean(at.solo));
       if (lane.param === 'cutoff') audioCh.lpFilter.frequency.setTargetAtTime(clamp(val, 200, 20000), time, 0.02);
@@ -1344,17 +1402,31 @@ function applyChannelAutomation(graph, song, exactBar, time) {
       else if (lane.param === 'gain') audioCh.fader.gain.setTargetAtTime(audible ? clamp(val, 0, 1.5) : 0, time, 0.02);
       else if (lane.param === 'reverb') audioCh.reverbSend.gain.setTargetAtTime(audible ? clamp(val, 0, 1.2) : 0, time, 0.02);
       else if (lane.param === 'delay') audioCh.delaySend.gain.setTargetAtTime(audible ? clamp(val, 0, 1.2) : 0, time, 0.02);
+      return true;
+    };
+
+    const applySynth = () => {
+      if (lane.param !== 'gain' && lane.param !== 'reverb' && lane.param !== 'delay') return;
+      const tr = song.tracks[lane.track];
+      const ch = graph.channels[lane.track];
+      if (!tr || !ch) return;
+      const audible = !tr.muted && (!anySolo || Boolean(tr.solo));
+      const v = audible ? val : 0;
+      if (lane.param === 'gain') ch.fader.gain.setTargetAtTime(clamp(v, 0, 1.5), time, 0.02);
+      else if (lane.param === 'reverb') ch.reverbSend.gain.setTargetAtTime(clamp(v, 0, 1.2), time, 0.02);
+      else if (lane.param === 'delay') ch.delaySend.gain.setTargetAtTime(clamp(v, 0, 1.2), time, 0.02);
+    };
+
+    if (scope === 'audio') {
+      applyAudio();
       continue;
     }
-    if (lane.param !== 'gain' && lane.param !== 'reverb' && lane.param !== 'delay') continue;
-    const tr = song.tracks[lane.track];
-    const ch = graph.channels[lane.track];
-    if (!tr || !ch) continue;
-    const audible = !tr.muted && (!anySolo || Boolean(tr.solo));
-    const v = audible ? val : 0;
-    if (lane.param === 'gain') ch.fader.gain.setTargetAtTime(clamp(v, 0, 1.5), time, 0.02);
-    else if (lane.param === 'reverb') ch.reverbSend.gain.setTargetAtTime(clamp(v, 0, 1.2), time, 0.02);
-    else if (lane.param === 'delay') ch.delaySend.gain.setTargetAtTime(clamp(v, 0, 1.2), time, 0.02);
+    if (scope === 'synth') {
+      applySynth();
+      continue;
+    }
+    if (applyAudio()) continue;
+    applySynth();
   }
 }
 
@@ -1427,8 +1499,8 @@ function scheduleStepEvents(graph, song, sec, barInSection, stepInBar, time, ste
     const lenSteps = typeof cell === 'object' && cell.len !== undefined ? cell.len : 0.85;
     const durSec = lenSteps * stepSec;
     const overrides = {
-      cutoff: evaluateAutomation(song, id, 'cutoff', exactBar),
-      resonance: evaluateAutomation(song, id, 'resonance', exactBar)
+      cutoff: evaluateAutomation(song, id, 'cutoff', exactBar, 'synth'),
+      resonance: evaluateAutomation(song, id, 'resonance', exactBar, 'synth')
     };
 
     if (id === 'bass') triggerBass(graph, song, time, freq, vel, durSec, filterMult, overrides);
@@ -1448,8 +1520,8 @@ function scheduleStepEvents(graph, song, sec, barInSection, stepInBar, time, ste
       );
       const posInCycle = barInSection % cycleBars;
       const padOverrides = {
-        cutoff: evaluateAutomation(song, 'pad', 'cutoff', exactBar),
-        resonance: evaluateAutomation(song, 'pad', 'resonance', exactBar)
+        cutoff: evaluateAutomation(song, 'pad', 'cutoff', exactBar, 'synth'),
+        resonance: evaluateAutomation(song, 'pad', 'resonance', exactBar, 'synth')
       };
       for (const ev of chords) {
         if ((ev.bar || 0) === posInCycle) {
@@ -1491,6 +1563,7 @@ export class LivePlayer {
     this.playStartCtxTime = 0;
     this.playStartSongSec = 0;
     this.lastSongKey = '';
+    this.masterBypass = false;
   }
 
   _barStepToSec(bar, step = 0) {
@@ -1581,6 +1654,9 @@ export class LivePlayer {
     if (this.ctx && prevTrackSig !== nextTrackSig) {
       this._stopStemSources();
       this.graph = createAudioGraph(this.ctx, song, { enableAnalyser: true });
+      if (this.masterBypass) {
+        this.graph.setMasterBypass(true, song, this.ctx.currentTime);
+      }
       this.stemBuffers = new Map();
       this.lastSongKey = nextTrackSig;
     } else if (this.graph && this.ctx) {
@@ -1719,6 +1795,18 @@ export class LivePlayer {
 
   getAnalyser() {
     return this.graph?.analyser || null;
+  }
+
+  getStereoAnalysers() {
+    if (!this.graph?.leftAnalyser || !this.graph?.rightAnalyser) return null;
+    return { left: this.graph.leftAnalyser, right: this.graph.rightAnalyser };
+  }
+
+  setMasterBypass(bypassed) {
+    this.masterBypass = Boolean(bypassed);
+    if (this.graph && this.ctx) {
+      this.graph.setMasterBypass(this.masterBypass, this.song, this.ctx.currentTime);
+    }
   }
 
   _schedulerTick() {

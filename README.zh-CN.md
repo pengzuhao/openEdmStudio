@@ -1,8 +1,8 @@
 # OpenEdmStudio
 
-**本地优先、配置文件驱动的电音工作站：支持实时 Web Audio 合成、多轨编排与步进调试、48 kHz 离线 WAV/MP3 编译及多轨 MIDI 导出。**
+**本地优先、配置驱动的多轨音频与电音工作站：内置双模曲库（10 首 5 轨 24-bit FLAC 分轨歌曲 + 1 首 6 轨合成电音）、三档工作台、实时 Web Audio DSP、48kHz WAV / 96k & 192k 24-bit FLAC 离线编译及多轨 MIDI 导出。**
 
-用一份可读性极高的声明式 JSON（`songs/*.json`）定义整首歌曲——既可以手写，也可以让 AI 协助编曲——随后在极简硬件合成器风格的本地界面里边播边拧旋钮、改多轨音序与段落编排，按 `⌘S` 直接回写磁盘配置，最后一键编译出无损母带音频。全程零第三方 npm 运行时依赖、100% 离线运行。
+用一份可读的声明式 JSON（`songs/*.json`）管理整首歌曲，在硬件风格的本地浏览器界面（或原生 macOS 桌面壳）中实时拧旋钮、切换混音预设、编排和弦与音序、校对逐字 `.lrc` 歌词，按 `⌘S` 原子回写磁盘配置，再离线渲染出母带音频。全程零第三方 npm 运行时依赖，100% 本地运行。
 
 [English](./README.md) | 简体中文
 
@@ -15,21 +15,35 @@
 
 ---
 
-## 为什么做 OpenEdmStudio？
+## 当前全部能力
 
-传统 DAW 工程文件（`.band`、`.als`、`.flp`）通常是封闭二进制或绑定宿主插件状态的巨型文件，既难以做 Git diff，也很难让 AI 直接精准修改编曲；而纯代码作曲工具又缺少直观的混音推子、滤波旋钮与段落时间轴。
-
-OpenEdmStudio 把「**配置即歌曲**」与「**可视化实时调音**」融为一体：
-
-1. **人类与 AI 都能直接读写的歌曲配置（`songs/*.json`）**：BPM、调式、Swing、6 轨合成器旋钮、每轨 3 段参数 EQ + 低切、侧链塑形曲线、16/32 步音序、Pad 和弦进行、段落编排与多点自动化曲线全部明文集中管理。
-2. **全轨道可视化实时调试**：
-   - **顶部多轨编排矩阵 + SVG 自动化曲线编辑器**：一眼看清 6 轨段落进出与样式（单击切 `关/A/B/C`，双击锁定循环），并可在时间轴正下方直接点选、拖拽控制点绘制 `cutoff / resonance / reverb / delay / gain` 情绪曲线。
-   - **全部音轨对齐音序器 + 钢琴卷帘（带调式锁与力度条）**：默认将全部 6 条轨对齐在同一根 1–16 步进播放头上；切到「单轨精调」即进入 **钢琴卷帘（Piano Roll）**，支持 **调式锁（Scale Lock + 仅显示调内音折叠）**、点击即试听、一键移调（`±1 / ±8度`）与底部对齐力度条。
-   - **每轨 3 段 EQ、侧链包络塑形、50 步撤销与 A/B 快照对比**：内置 20 Hz–20 kHz 频响曲线视图与 4 套 1-Beat 侧链抽吸包络（`Tight / Pump / Offbeat / Gentle`），支持 `⌘Z / ⇧⌘Z` 撤销重做以及播放中实时切换 `A/B` 混音快照。
-   - **双向 JSON 源码面板**：可视化调参实时同步到 JSON，也可直接编辑 JSON 并走 Schema 校验，`⌘S` 原子写回磁盘。
-3. **实时监听与离线编译 100% 音色一致**：实时播放（`AudioContext`）与高速离线编译（`OfflineAudioContext`）共用同一份 ~110 节点常驻音色池 DSP 引擎（`public/engine.js`），内置定调 909 底鼓、级联 24dB/oct 滚筒贝斯滤波、立体声 Supersaw 琶音、暗黑大厅卷积混响、节拍同步乒乓延迟、Kick 触发真侧链抽吸，以及单位增益柔和饱和与母带限幅。
-4. **一键编译母带产物（界面 + 命令行）**：一键渲染 48 kHz 16-bit 立体声 WAV、自动调用本机 `ffmpeg` 生成 320 kbps MP3，并可导出标准多轨 SMF Type 1 `.mid` 拖进 GarageBand / Ableton Live / Logic Pro 精修。
-5. **纯本地免费、零依赖**：不连云端、无订阅、无 API Key、无 `node_modules`，`node server.mjs` 100ms 内启动于 `127.0.0.1:4321`。
+1. **双模曲库（共 11 首，全部通过 Schema 校验）**：
+   - **10 首多轨分轨歌曲**：每首包含 5 轨 24-bit FLAC 无损分轨与同步逐字 `.lrc` 歌词（支持点句跳播、CJK 智能无多余空格拼词、`±0.1s` 时间轴偏移微调及 `.lrc`/`.srt` 导入编辑）。
+   - **1 首合成器电音（`neon-protocol`）**：`F minor · 126 BPM · 72 小节` 6 轨 Melodic Techno，纯 JSON 驱动合成参数、音序样式与段落编排。
+2. **三档工作台（`新手 Jam / 标准 Studio / 专家 Pro`）**：
+   - **`新手 Jam`**：精简顶栏操作（隐藏 `JSON` / 重载 / 另存为 / MIDI / 编排与自动化开关），首屏突出 4 颗 Macro 大旋钮、5 套一键混音预设、和弦助手快捷入口与简洁音量条。
+   - **`标准 Studio`**：完整混音台通道条、多轨波形选区、编排矩阵、SVG 自动化曲线、对齐 16 步音序器与单轨钢琴卷帘。
+   - **`专家 Pro`**：在主舞台增加可切换的 **`母带与声学仪表台`**。
+3. **4 颗 Macro 宏观旋钮与 5 套一键混音预设**：
+   - **Macro 旋钮**：`能量 (Energy)`、`空间 (Space)`、`温暖 (Warmth)`、`抽吸 (Pump)`，基于当前歌曲基准快照（`macroBaseSong`）平滑缩放真实 DSP 参数，反复拖动不漂移。
+   - **5 套一键混音预设**：`平衡原味`、`人声清亮`、`纯伴奏 / 去人声`、`俱乐部重低音`、`深夜大厅`。
+4. **和弦助手、鬼影音符与键盘即弹即录**：
+   - **和弦助手**：内置 4 套经典进行（`melodic-dark` `i–VI–III–VII`、`emotional-pop` `I–V–vi–IV`、`city-pop` `IVmaj7–iii7–vi7–ii7`、`phrygian-rave` `i–bII–bVII–i`），自动移调至当前歌曲调式，支持卡片试听与一键写入 Pad/Bass/Arp 音序。
+   - **钢琴卷帘鬼影音符（Ghost Notes）**：支持调式锁（Scale Lock + 折叠调内音），在背景柔和标注当前段落 `Pad` 和弦组成音，附一键移调（`±1 / ±12`）与对齐力度条。
+   - **电脑键盘即弹即录与灵感回溯（Flashback Capture，`🎹 键琴`）**：开启后将 `A S D F G H J K` 映射到当前调式 8 个音高，实时弹奏并记录进最近 16 拍环形缓冲，点击「回溯写入」量化落盘到当前 Pattern。
+5. **多轨波形 Region 循环与 `1x/2x/4x` 缩放**：
+   - 单击波形跳播，按住拖动创建琥珀色 **Region 循环选区**（附 `清除循环` 按钮）。
+   - 支持 `1x / 2x / 4x` 水平缩放与横向滚动，方便精细调整选区起止边界。
+6. **专家母带与声学仪表台（`专家 Pro`）**：
+   - 滚动估算响度历史图（标注 `-14 LUFS 流媒体` / `-8 LUFS 俱乐部` 参考线）、实时 FFT 频谱、时域示波。
+   - 真实 L/R 双通道 **立体声矢量示波器（Lissajous XY）** 与 **相位相关性条（`-1.0 … 0 … +1.0`）**。
+   - **母带效果旁通 A/B** 开关（实时对比混响/延迟/饱和与干声）与 **按需 Web MIDI 键盘接入**（仅用户点击后调用 `navigator.requestMIDIAccess()`）。
+7. **一致的实时监听与多档离线导出**：
+   - 实时播放（`AudioContext`）与离线渲染（`OfflineAudioContext`）共用同一份 ~110 节点常驻音色池 DSP 引擎（`public/engine.js`）。
+   - 导出规格如实标注：默认 **`原生 48kHz / 16-bit WAV`**；可选 **`96kHz / 24-bit FLAC`**（`hires`）或 **`192kHz / 24-bit FLAC`**（`master192`，含母带润色 + 升采样），同时支持 320 kbps MP3（需本机 `ffmpeg`）与多轨 SMF Type 1 `.mid`。若母带处理或 MP3 转码发生降级（`masterNote` / `mp3Note`），导出弹窗显式标黄告警。
+8. **右侧严格互斥抽屉与安全编辑流**：
+   - `歌词栏 | 和弦助手 | JSON` 严格互斥（打开其一自动收起其余两栏；新手档隐藏 `JSON`）。
+   - `A`/`B` 混音快照各自维护独立撤销/重做栈；「另存为」与「新增自动化轨」均使用硬件风格暗色 Modal（无 `window.prompt()`）。
 
 ---
 
@@ -55,10 +69,10 @@ OpenEdmStudio 把「**配置即歌曲**」与「**可视化实时调音**」融�
 
 > 交互式工作流图：[`docs/architecture/openedmstudio-workflow.html`](docs/architecture/openedmstudio-workflow.html)（[Light SVG](docs/architecture/openedmstudio-workflow.light.svg) · [Dark SVG](docs/architecture/openedmstudio-workflow.dark.svg)）。
 
-1. **编写/加载配置**：在 `songs/` 下编辑或生成 JSON（默认内置首支 Melodic Techno：`songs/neon-protocol.json`，`F minor · 126 BPM · 72 小节`）。
-2. **浏览器实时调音**：打开 `http://127.0.0.1:4321`，按 `Space` 试听，双击某一段落循环，边听边调滤镜、侧链、混响与多轨音序。
-3. **校验并原子落盘**：按 `⌘S`（或点「保存配置」）触发 `lib/schema.mjs` 强校验并原子写入磁盘；非法配置明确报错（HTTP 400），绝不覆盖原文件。
-4. **一键编译出歌**：点界面右上角「编译 WAV」或在终端执行 `npm run compile -- songs/neon-protocol.json`，将 48 kHz WAV、320 kbps MP3 与多轨 MIDI 统一输出到 `exports/`。
+1. **选择/编写配置**：在顶部下拉框分组选择 10 首多轨分轨歌或 `neon-protocol`，或在 `songs/` 下新建合法 JSON。
+2. **实时调音与编曲**：按 `Space` 播放，使用 4 颗 Macro 旋钮 / 5 套混音预设、Region 选区循环、和弦助手或 `🎹 键琴` 灵感回溯进行调整，也可切到 `专家 Pro` 查看母带仪表。
+3. **校验并原子落盘**：按 `⌘S`（或点「保存配置」）通过 `validateSong()` 强校验后以 `.tmp` 原子写回磁盘；非法配置返回 HTTP `400`，不覆盖原文件。
+4. **一键编译导出**：点击「编译导出」（默认 `原生 48kHz / 16-bit WAV`，可选 `96k/24b` 或 `192k/24b FLAC` 母带润色+升采样），或在终端运行 `npm run compile`。
 
 ---
 
@@ -68,7 +82,7 @@ OpenEdmStudio 把「**配置即歌曲**」与「**可视化实时调音**」融�
 
 - **Node.js 20+**（无需 `npm install`）
 - 现代浏览器（Chrome / Safari / Edge / Firefox）
-- 可选：**Chrome / Edge**（用于终端无头编译 `npm run compile`）、**`ffmpeg`**（用于同步转出 320 kbps MP3）
+- 可选：**Chrome / Edge**（用于终端无头编译 `npm run compile`）、**`ffmpeg`**（用于 96k/192k 24-bit FLAC 母带润色升采样与 320 kbps MP3 转码）
 
 ### 启动与测试
 
@@ -92,10 +106,15 @@ npm run validate -- songs/neon-protocol.json
 # 仅导出多轨 MIDI (exports/neon-protocol.mid)
 npm run midi -- songs/neon-protocol.json
 
-# 终端一键无头编译 48 kHz WAV + 320k MP3 + MIDI
+# 终端无头编译（默认 standard：原生 48kHz / 16-bit WAV + 320k MP3 + MIDI）
 npm run compile -- songs/neon-protocol.json
 
-# 一键全链路验收（正/负测试 + 真实音频编译与响度检测）
+# 指定导出规格（hires / master192 为母带润色 + 升采样 24-bit FLAC）
+npm run compile -- songs/neon-protocol.json --quality=standard
+npm run compile -- songs/neon-protocol.json --quality=hires
+npm run compile -- songs/neon-protocol.json --quality=master192
+
+# 全链路验收（正/负测试 + 真实音频编译与响度检测）
 npm run verify
 ```
 

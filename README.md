@@ -1,8 +1,8 @@
 # OpenEdmStudio
 
-**Local-first, config-driven electronic music workstation with real-time Web Audio synthesis, multi-track arrangement & step editing, 48 kHz offline WAV/MP3 compilation, and multi-track MIDI export.**
+**Local-first, config-driven music & EDM workstation with dual-mode playback (10 multi-track 24-bit FLAC stem songs + procedural 6-track synth EDM), real-time Web Audio DSP, three-tier studio workspaces, offline WAV/FLAC/MP3 mastering, and multi-track MIDI export.**
 
-Author or iterate on a song as clean declarative JSON (`songs/*.json`)—either by hand or alongside an AI assistant—tweak synth knobs, mixer levels, arrangement clips, and 16-step patterns live in a hardware-inspired browser Studio, save changes straight back to disk (`⌘S`), and compile deterministic master audio with zero runtime npm dependencies.
+Author or iterate on a song as clean declarative JSON (`songs/*.json`), adjust synth knobs, mixer faders, Macros, mix presets, arrangement clips, chord progressions, and synced `.lrc` lyrics live in a hardware-inspired browser Studio (or native macOS desktop shell), save straight back to disk (`⌘S`), and compile deterministic audio with zero runtime npm dependencies.
 
 English | [简体中文](./README.zh-CN.md)
 
@@ -15,21 +15,35 @@ English | [简体中文](./README.zh-CN.md)
 
 ---
 
-## Why OpenEdmStudio?
+## Key Capabilities
 
-Traditional DAW project files (`.band`, `.als`, `.flp`) are opaque binaries or deeply nested plugin blobs—hard to diff in Git and fragile for AI-assisted composition. On the other hand, pure live-coding languages lack tactile mixer faders, synth knobs, and visual arrangement timelines.
-
-OpenEdmStudio bridges both worlds in a single zero-dependency local tool:
-
-1. **Human- & AI-Readable Song Configs (`songs/*.json`)**: BPM, key, swing, 6-track synth parameters, per-track 3-band EQ & Low Cut, sidechain shaper presets, 16/32-step patterns, pad chord progressions, section arrangement, and breakpoint automation curves all live in one validated JSON file.
-2. **Multi-Track Visual Tweaking in Real Time**:
-   - **Multi-Track Arrangement Matrix & SVG Automation Lanes**: see every track's entry/exit at a glance, click clips to cycle `OFF / A / B / C`, double-click sections to loop, and draw/drag breakpoint automation curves (`cutoff`, `resonance`, `reverb`, `delay`, `gain`) directly under the timeline.
-   - **All-Tracks Aligned Sequencer + Piano Roll with Scale Lock**: edit all 6 tracks simultaneously on one aligned 16-step playhead, or switch to Single-Track **Piano Roll** with **Scale Lock** (root + mode + fold-to-scale), one-click audition, transpose (`±1` / `±12`), and aligned **Velocity Lane**.
-   - **Per-Track 3-Band EQ, Sidechain Shaper, Undo/Redo & A/B Snapshots**: inspect live 20 Hz–20 kHz EQ curves, choose 1-beat sidechain ducking shapes (`Tight`, `Pump`, `Offbeat`, `Gentle`), undo/redo (`⌘Z` / `⇧⌘Z`), and swap `A`/`B` mix snapshots live mid-playback.
-   - **Bidirectional JSON Drawer**: tweak knobs visually or edit raw JSON with instant schema validation and `⌘S` atomic disk saves.
-3. **Bit-Consistent Live Playback & Offline Mastering**: Both live audition (`AudioContext`) and high-speed offline compilation (`OfflineAudioContext`) execute the exact same persistent ~110-node Web Audio voice-pool DSP graph (`public/engine.js`)—complete with root-tuned 909 Kick, 24 dB/oct cascading rolling bass filter, stereo supersaw arp, dark hall convolution reverb, tempo-synced ping-pong delay, kick-triggered sidechain ducking, and unity-gain master soft-clipping + limiter.
-4. **One-Click Master Export (GUI + Headless CLI)**: Export 48 kHz 16-bit stereo WAV, optional 320 kbps MP3 (via local `ffmpeg`), and multi-track SMF Type 1 `.mid` ready to drag into GarageBand, Ableton Live, or Logic Pro.
-5. **100% Local & Zero Dependencies**: No cloud APIs, no subscriptions, no bundler, no `node_modules`. Starts in under 100 ms on `127.0.0.1:4321`.
+1. **Dual-Mode Bundled Library (11 Tracks, All Validated)**:
+   - **10 Multi-Track Stem Songs**: 5-track 24-bit FLAC stems per song with synced word-level `.lrc` lyrics (clickable line seeking, CJK-aware token spacing without extra gaps, ±0.1s timing offset, inline `.lrc`/`.srt` import & editing).
+   - **1 Procedural Synth Track (`neon-protocol`)**: 6-track Melodic Techno in F minor at 126 BPM (72 bars), driven purely by declarative synth parameters, patterns, and arrangement sections.
+2. **Three-Tier Workspace (`新手 Jam` / `标准 Studio` / `专家 Pro`)**:
+   - **Beginner (`新手 Jam`)**: trims advanced chrome (`JSON`, reload, save-as, MIDI, matrix/automation toggles) to highlight 4 rotary Macro knobs, 5 one-click mix presets, chord assistant shortcut, and clean track volume bars.
+   - **Standard (`标准 Studio`)**: full mixer channel strips, multi-track waveform viewer, arrangement matrix, SVG automation lanes, aligned 16-step sequencer, and single-track Piano Roll.
+   - **Pro (`专家 Pro`)**: adds a switchable **Mastering & Acoustic Console** (`母带与声学仪表台`) alongside the Studio stage.
+3. **4 Macro Rotary Knobs & 5 One-Click Mix Presets**:
+   - **Macros**: `Energy` (能量), `Space` (空间), `Warmth` (温暖), and `Pump` (抽吸) — smooth SVG arc knobs mapped non-destructively from a baseline snapshot (`macroBaseSong`) so repeated drags never drift.
+   - **Mix Presets**: `平衡原味` (original baseline), `人声清亮` (vocal clarity), `纯伴奏 / 去人声` (karaoke), `俱乐部重低音` (club sub), and `深夜大厅` (late hall).
+4. **Composition Helpers: Chord Assistant, Ghost Notes & Flashback Capture**:
+   - **Chord Assistant**: 4 classic progressions (`melodic-dark` `i–VI–III–VII`, `emotional-pop` `I–V–vi–IV`, `city-pop` `IVmaj7–iii7–vi7–ii7`, `phrygian-rave` `i–bII–bVII–i`) transposed to any song key, with live audition cards and one-click write into Pad/Bass/Arp patterns.
+   - **Piano Roll with Scale Lock & Ghost Notes**: folds pitches to the active scale, highlights chord tones from the current section's Pad progression as ghost notes (`鬼影音符`), and provides transpose (`±1`/`±12`) and aligned velocity bars.
+   - **Computer Keyboard Synth & Flashback Capture (`🎹 键琴`)**: maps `A S D F G H J K` to 8 in-scale notes for instant live playing and records into a rolling 16-beat buffer that can be quantized directly into the active pattern.
+5. **Multi-Track Waveforms, Region Looping & Zoom**:
+   - Click any stem waveform lane to seek; drag horizontally to create an amber **Region Loop** selection (`清除循环` to clear).
+   - Horizontal waveform zoom (`1x / 2x / 4x`) with horizontal scrolling for fine loop-boundary inspection.
+6. **Pro Mastering & Acoustic Console**:
+   - Rolling estimated loudness chart (with `-14 LUFS` streaming and `-8 LUFS` club reference lines), live FFT spectrum, time-domain scope, real L/R **Lissajous vector scope**, and real-time **phase correlation bar** (`-1.0 … 0 … +1.0`).
+   - **Master Bypass A/B** toggle (compares live reverb/delay/saturation against dry signal) and **on-demand Web MIDI** keyboard input (only calls `navigator.requestMIDIAccess()` after an explicit click).
+7. **Deterministic Live & Offline Mastering**:
+   - Both real-time audition (`AudioContext`) and offline compilation (`OfflineAudioContext`) execute the same persistent ~110-node Web Audio voice-pool DSP graph (`public/engine.js`).
+   - Export defaults to **native 48 kHz / 16-bit PCM WAV**, with optional **96 kHz / 24-bit FLAC** (`hires`) and **192 kHz / 24-bit FLAC** (`master192`) featuring mastering EQ/stereo polish and SoXR resampling, plus optional 320 kbps MP3 (via local `ffmpeg`) and multi-track SMF Type 1 `.mid`.
+   - Any fallback or missing encoder (`masterNote` / `mp3Note`) is surfaced explicitly as a warning in the export modal.
+8. **Mutually Exclusive Right Drawers & Safe History**:
+   - Right-side drawers (`歌词栏` | `和弦助手` | `JSON`) are strictly mutually exclusive so the center stage stays wide; `新手 Jam` hides `JSON`.
+   - Independent undo/redo stacks per `A`/`B` mix snapshot, accurate dirty tracking against `lastSavedJson`, and hardware-styled modals for `另存为` and `+ 新增自动化轨` (zero `window.prompt()` calls).
 
 ---
 
@@ -44,9 +58,11 @@ OpenEdmStudio bridges both worlds in a single zero-dependency local tool:
 > Explore the interactive diagram in [`docs/architecture/openedmstudio-architecture.html`](docs/architecture/openedmstudio-architecture.html) (vector exports: [Light SVG](docs/architecture/openedmstudio-architecture.light.svg) · [Dark SVG](docs/architecture/openedmstudio-architecture.dark.svg)). Full technical specification in [`docs/SPEC.md`](docs/SPEC.md).
 
 **At a Glance:**
-- **Shared Core Libraries (`lib/`)**: Pure ES modules imported directly by both Node.js and the browser—`schema.mjs` (music theory + strict config validator), `wav.mjs` (PCM WAV encoder + Peak/RMS analyzer), and `midi.mjs` (SMF Type 1 multi-track exporter).
-- **Persistent Voice-Pool DSP (`public/engine.js`)**: Pre-allocates ~110 persistent audio nodes (Kick, 4-lane Drum Kit, Mono Sub/Saw Bass, 4-voice Arp pool, 8-voice Pad pool, Vibrato Lead, Riser/Impact FX, Stereo Hall Reverb, Dotted-8th Ping-Pong Delay, Master Glue Bus) to avoid offline GC stalls and keep live and compiled audio identical.
-- **Loopback Control Plane (`server.mjs` & `cli.mjs`)**: Serves the Studio UI on `127.0.0.1:4321` with `Host` validation, safe path confinement, fail-closed `PUT /api/songs/:slug` validation, atomic disk writes, and headless Chrome compilation via `public/render.html`.
+- **Shared Core Libraries (`lib/`)**: Pure ES modules imported by both Node.js and the browser — `schema.mjs` (music theory + strict config validator), `lrc.mjs` (LRC/Enhanced-LRC/SRT parser with CJK-aware `joinLyricTokens`), `wav.mjs` (16/24-bit PCM WAV encoder + Peak/RMS analyzer), and `midi.mjs` (SMF Type 1 multi-track exporter).
+- **Persistent Voice-Pool DSP (`public/engine.js`)**: Pre-allocates ~110 persistent audio nodes to avoid offline GC stalls and keep live and rendered output consistent, plus live-only stereo splitter/analysers and master bypass control.
+- **Modular Browser UI (`public/`)**: `state/store.js` (central state, per-slot A/B history, dirty tracking), `ui/macros.js` (4 arc knobs + mix preset bar), `ui/composer.js` (chord progressions, mix presets, keyboard map, flashback quantizer), and `app.js` / `styles.css` / `index.html`.
+- **Loopback Control Plane (`server.mjs` & `cli.mjs`)**: Serves the Studio on `127.0.0.1:4321` with loopback `Host` enforcement (`403`), malformed URL rejection (`400`), `safeResolve()` path confinement (`404`), atomic `.tmp` song writes, and headless Chrome compilation via `public/render.html`.
+- **Optional macOS Desktop Shell (`macos/OpenEdmStudioApp.swift`)**: Native AppKit + WKWebView wrapper that manages the local `server.mjs` lifecycle cleanly on launch and quit.
 
 ---
 
@@ -60,10 +76,10 @@ OpenEdmStudio bridges both worlds in a single zero-dependency local tool:
 
 > Interactive workflow diagram: [`docs/architecture/openedmstudio-workflow.html`](docs/architecture/openedmstudio-workflow.html) ([Light SVG](docs/architecture/openedmstudio-workflow.light.svg) · [Dark SVG](docs/architecture/openedmstudio-workflow.dark.svg)).
 
-1. **Author / Load**: Create or edit a declarative song file under `songs/` (bundled flagship: `songs/neon-protocol.json`, Melodic Techno in F minor at 126 BPM).
-2. **Tweak Live**: Open `http://127.0.0.1:4321`, press `Space` to play, double-click any section to loop, drag synth/mixer controls in real time, and click steps across all tracks.
-3. **Validate & Save**: Press `⌘S` (or click **Save**) to run `validateSong()` and atomically write back to `songs/<slug>.json`. Invalid edits fail closed with explicit error messages without touching disk.
-4. **Compile Masters**: Click **Compile WAV** in the UI—or run `npm run compile -- songs/neon-protocol.json` in the terminal—to render 48 kHz WAV, 320 kbps MP3, and multi-track MIDI into `exports/`.
+1. **Select or Author**: Pick one of the 10 multi-track stem songs or `neon-protocol` (grouped in the song selector), or create a new validated JSON file under `songs/`.
+2. **Shape Live**: Press `Space` to play, tweak the 4 Macros or 5 mix presets, loop a stem region or section, sketch ideas with the Chord Assistant or `🎹 键琴` Flashback Capture, and inspect meters in `专家 Pro`.
+3. **Validate & Save**: Press `⌘S` (or click **保存配置**) to run `validateSong()` and atomically write `songs/<slug>.json`. Invalid edits return HTTP `400` without modifying disk.
+4. **Export Masters**: Click **编译导出** in the UI (default: `原生 48kHz / 16-bit WAV`; optional `96k/24b` or `192k/24b FLAC` with mastering polish + upsampling), or run `npm run compile -- songs/neon-protocol.json --quality=standard|hires|master192`.
 
 ---
 
@@ -73,7 +89,7 @@ OpenEdmStudio bridges both worlds in a single zero-dependency local tool:
 
 - **Node.js 20+** (zero npm packages required)
 - Any modern Chromium/Safari/Firefox browser for the interactive Studio UI
-- Optional: **Google Chrome / Edge** (for headless CLI `npm run compile`) and **`ffmpeg`** (for automatic 320 kbps MP3 transcoding alongside lossless WAV)
+- Optional: **Google Chrome / Edge** (for headless CLI `npm run compile`) and **`ffmpeg`** (for 96k/192k 24-bit FLAC mastering/upsampling and 320 kbps MP3 transcoding)
 
 ### Run & Test
 
@@ -97,8 +113,13 @@ npm run validate -- songs/neon-protocol.json
 # Export multi-track MIDI only (exports/neon-protocol.mid)
 npm run midi -- songs/neon-protocol.json
 
-# Headless compile 48 kHz WAV + 320 kbps MP3 + MIDI into exports/
+# Headless compile (default: standard 48kHz / 16-bit WAV + 320k MP3 + MIDI)
 npm run compile -- songs/neon-protocol.json
+
+# Compile with explicit quality tier (mastering polish + upsampling for hires/master192)
+npm run compile -- songs/neon-protocol.json --quality=standard
+npm run compile -- songs/neon-protocol.json --quality=hires
+npm run compile -- songs/neon-protocol.json --quality=master192
 
 # Full end-to-end verification (positive + negative checks + real audio render)
 npm run verify
@@ -111,10 +132,10 @@ npm run verify
 | Command | Description |
 | :--- | :--- |
 | `npm start` | Start the loopback Studio server on `http://127.0.0.1:4321` (`PORT` env configurable) |
-| `npm test` | Run built-in `node:test` unit & HTTP API tests (`tests/studio.test.mjs`) |
+| `npm test` | Run built-in `node:test` unit & HTTP API tests (`tests/*.test.mjs`) |
 | `npm run validate -- <song.json>` | Validate song JSON schema, note names, BPM bounds, and arrangement references |
 | `npm run midi -- <song.json>` | Export multi-track Standard MIDI File (SMF Type 1, 480 PPQ) into `exports/` |
-| `npm run compile -- <song.json>` | Headlessly render 48 kHz stereo WAV, 320 kbps MP3 (if `ffmpeg` available), and MIDI |
+| `npm run compile -- <song.json> [--quality=standard\|hires\|master192]` | Headlessly render `standard` (`48kHz / 16-bit WAV`), `hires` (`96kHz / 24-bit FLAC`), or `master192` (`192kHz / 24-bit FLAC`), plus 320 kbps MP3 (if `ffmpeg` available) and MIDI. Also accepts `--quality <value>`. |
 | `npm run verify` | Execute full automated verification (`scripts/verify.sh`) |
 
 ---
@@ -124,26 +145,32 @@ npm run verify
 ```text
 openEdmStudio/
 ├── server.mjs                    # Zero-dep loopback HTTP server & REST API
-├── cli.mjs                       # CLI validator, MIDI exporter & headless WAV/MP3 compiler
+├── cli.mjs                       # CLI validator, MIDI exporter & headless WAV/FLAC/MP3 compiler
 ├── lib/
 │   ├── schema.mjs                # Shared song schema validator & music-theory helpers
-│   ├── wav.mjs                   # 48 kHz 16-bit stereo PCM WAV encoder & Peak/RMS analyzer
+│   ├── lrc.mjs                   # LRC / Enhanced-LRC / SRT parser with CJK token spacing
+│   ├── wav.mjs                   # 48 kHz 16/24-bit stereo PCM WAV encoder & Peak/RMS analyzer
 │   └── midi.mjs                  # Standard MIDI File (SMF Type 1) multi-track encoder
 ├── public/
-│   ├── index.html                # Studio UI layout
-│   ├── styles.css                # Hardware-synth dark graphite theme
-│   ├── app.js                    # Multi-track matrix, mixer, sequencer & JSON editor controller
+│   ├── index.html                # Studio UI layout (three-tier workbench & modals)
+│   ├── styles.css                # Hardware-synth dark theme & responsive breakpoints
+│   ├── app.js                    # Studio controller, meters, keyboard synth & drawer orchestration
 │   ├── engine.js                 # Unified Web Audio persistent voice-pool DSP & offline renderer
-│   └── render.html               # Minimal headless offline render harness used by cli.mjs
-├── songs/
-│   └── neon-protocol.json        # Bundled Melodic Techno track (F minor · 126 BPM · 72 bars)
-├── exports/                      # Compiled .wav / .mp3 / .mid artifacts (gitignored)
-├── tests/
-│   └── studio.test.mjs           # Unit & loopback API integration tests
-├── scripts/
-│   └── verify.sh                 # Full end-to-end verification script
+│   ├── render.html               # Minimal headless offline render harness used by cli.mjs
+│   ├── state/store.js            # Central UI state, dirty tracking & per-slot A/B undo stacks
+│   └── ui/
+│       ├── macros.js             # 4 rotary arc Macro knobs & 5 one-click mix preset pills
+│       └── composer.js           # Chord progressions, mix presets, scale keymap & flashback quantizer
+├── macos/
+│   ├── OpenEdmStudioApp.swift    # Native AppKit + WKWebView macOS shell
+│   └── build-app.sh              # Local .app bundle build script
+├── songs/                        # 10 multi-track stem song configs + neon-protocol.json
+├── stems/                        # 24-bit FLAC stems & synced .lrc lyric files
+├── exports/                      # Compiled .wav / .flac / .mp3 / .mid / .lrc artifacts (gitignored)
+├── tests/                        # node:test unit & loopback API integration tests
+├── scripts/verify.sh             # Full end-to-end verification script
 └── docs/
-    ├── SPEC.md                   # Complete technical & schema specification
+    ├── SPEC.md                   # Complete technical, API & desktop shell specification
     └── architecture/             # Interactive Archify HTML + Light/Dark PNG & SVG diagrams
 ```
 
