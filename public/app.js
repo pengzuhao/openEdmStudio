@@ -252,6 +252,7 @@ const el = {
   btnToggleJson: document.getElementById('btn-toggle-json'),
   banner: document.getElementById('banner'),
   timelineBar: document.getElementById('timeline-bar'),
+  timelineCaption: document.getElementById('timeline-caption'),
   timelineScrollWrap: document.getElementById('timeline-scroll-wrap'),
   timelineScroll: document.getElementById('timeline-scroll'),
   songMeta: document.getElementById('song-meta'),
@@ -683,6 +684,13 @@ function drawMasterConsoleMeters(freqBins, timeBins, estLufs, peakDb, crestDb) {
       for (let i = 0; i < bars; i++) {
         ctx.fillRect(i * bw + dpr, h - 6 * dpr, Math.max(2, bw - 2 * dpr), 2 * dpr);
       }
+      ctx.save();
+      ctx.fillStyle = '#475569';
+      ctx.font = `${11 * dpr}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('播放音频后实时绘制动态频谱', w / 2, h / 2);
+      ctx.restore();
     }
   }
 
@@ -716,6 +724,20 @@ function drawMasterConsoleMeters(freqBins, timeBins, estLufs, peakDb, crestDb) {
       ctx.lineTo(w, mid);
     }
     ctx.stroke();
+
+    if (!player.playing) {
+      ctx.save();
+      const idleLabel = '播放音频后实时绘制时域波形';
+      ctx.font = `${11 * dpr}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const labelW = ctx.measureText(idleLabel).width;
+      ctx.fillStyle = '#08090c';
+      ctx.fillRect(w / 2 - labelW / 2 - 8 * dpr, mid - 9 * dpr, labelW + 16 * dpr, 18 * dpr);
+      ctx.fillStyle = '#475569';
+      ctx.fillText(idleLabel, w / 2, mid);
+      ctx.restore();
+    }
   }
 
   // Real Stereo Lissajous XY Vectorscope & Phase Correlation Meter
@@ -1015,6 +1037,24 @@ function updateRegionUi() {
 
 // ── Tier, Pro Stage & Right Drawer Sync ────────────────────────────────────
 
+function syncTimelineCaption() {
+  if (!el.timelineCaption) return;
+  el.timelineCaption.textContent = (state.matrixOpen && state.tier !== 'beginner')
+    ? '多轨编排总览（点段落头跳播 · 双击循环 · 点音轨块切换样式）'
+    : '段落总览（点段落头跳播 · 双击循环）';
+}
+
+function syncCompileButtonLabel() {
+  if (!el.btnCompile) return;
+  const quality = el.qualitySelect?.value || 'standard';
+  if (state.tier === 'beginner' && quality !== 'standard') {
+    const suffix = quality === 'master192' ? '192k' : quality === 'hires' ? '96k' : quality;
+    el.btnCompile.textContent = `编译导出 · ${suffix}`;
+  } else {
+    el.btnCompile.textContent = '编译导出';
+  }
+}
+
 function syncLayoutUi() {
   el.appShell.classList.remove('tier-beginner', 'tier-standard', 'tier-pro');
   el.appShell.classList.add(`tier-${state.tier}`);
@@ -1092,6 +1132,8 @@ function syncLayoutUi() {
   el.btnToggleJson.classList.toggle('active', jsonOpen);
 
   el.timelineBar?.classList.toggle('matrix-open', Boolean(state.matrixOpen));
+  syncTimelineCaption();
+  syncCompileButtonLabel();
   syncWaveformZoomUi();
   syncMasterBypassUi();
   syncKeySynthUi();
@@ -1288,7 +1330,7 @@ function renderMacroSection() {
 function renderMixPresetStrip() {
   if (!el.mixPresetSlot || !state.song) return;
   renderMixPresetBar(el.mixPresetSlot, MIX_PRESETS, state.activeMixPreset, {
-    showChordBtn: state.tier === 'beginner',
+    showChordBtn: false,
     onSelect: (presetId) => {
       if (presetId === 'original' && state.initialSongSnapshot) {
         try {
@@ -1404,6 +1446,7 @@ async function loadSong(slug) {
   el.btnToggleMatrix.textContent = `多轨编排: ${state.matrixOpen ? '开' : '关'}`;
   el.btnToggleMatrix.classList.toggle('active', state.matrixOpen);
   el.timelineBar?.classList.toggle('matrix-open', state.matrixOpen);
+  syncTimelineCaption();
 
   // Collapse empty 100px automation canvas by default; keep compact toolbar action
   const hasAuto = Array.isArray(data.song.automation) && data.song.automation.length > 0;
@@ -3930,7 +3973,7 @@ function renderLyricsPanel() {
     el.lyricsList.innerHTML = `
       <div class="lrc-empty">
         当前歌曲还没有挂载 <code>.lrc</code> 歌词。<br/>
-        点击顶部 <strong>导入歌词</strong> 或下方按钮即可粘贴/导入 <code>.lrc</code> / <code>.srt</code>。
+        点击顶部 <strong>文件 → 导入歌词</strong>（窄屏在 <strong>更多</strong>）或下方按钮即可粘贴/导入 <code>.lrc</code> / <code>.srt</code>。
       </div>
     `;
     return;
@@ -4151,7 +4194,7 @@ async function handleCompileWav() {
 
     // Honestly present actual output format & spec (no fake green on downgrade)
     const primaryFormat = String(data.primaryFormat || (data.flacUrl ? 'flac' : 'wav')).toUpperCase();
-    const specLabel = data.masterSpec || (primaryFormat === 'FLAC' ? 'FLAC 无损音频' : '48 kHz / 16-bit PCM WAV');
+    const specLabel = data.masterSpec || (primaryFormat === 'FLAC' ? 'FLAC 无损音频' : 'PCM WAV');
 
     const warnings = [];
     if (data.masterNote) warnings.push(`母带升采样已回退：${data.masterNote}`);
@@ -4168,8 +4211,10 @@ async function handleCompileWav() {
     el.compileProgressBar.style.width = '100%';
     el.compileResult.classList.remove('hidden');
 
+    const arrDur = computeSongDurationSec(state.song);
+    const tailNote = Number.isFinite(compiled.durationSec) && Number.isFinite(arrDur) && compiled.durationSec > arrDur + 0.5 ? ' (含尾音)' : '';
     el.compileStats.innerHTML = `
-      <div class="stat-tile"><div class="stat-tile-k">实际格式 / 时长</div><div class="stat-tile-v">${formatDuration(compiled.durationSec)} · ${primaryFormat}</div></div>
+      <div class="stat-tile"><div class="stat-tile-k">实际格式 / 时长</div><div class="stat-tile-v">${formatDuration(compiled.durationSec)}${tailNote} · ${primaryFormat}</div></div>
       <div class="stat-tile"><div class="stat-tile-k">峰值 Peak</div><div class="stat-tile-v">${compiled.stats.peakDb} dBFS</div></div>
       <div class="stat-tile"><div class="stat-tile-k">响度 RMS</div><div class="stat-tile-v">${compiled.stats.rmsDb} dBFS</div></div>
     `;
@@ -4436,6 +4481,7 @@ el.saveAsOverwriteCheck?.addEventListener('change', () => {
 el.saveAsForm?.addEventListener('submit', handleSaveAsSubmit);
 
 el.btnMidi.addEventListener('click', handleExportMidi);
+el.qualitySelect?.addEventListener('change', syncCompileButtonLabel);
 el.btnCompile.addEventListener('click', handleCompileWav);
 el.btnCloseModal.addEventListener('click', () => {
   el.compileAudio.pause();
@@ -4462,6 +4508,7 @@ el.btnToggleMatrix.addEventListener('click', () => {
   el.btnToggleMatrix.textContent = `多轨编排: ${state.matrixOpen ? '开' : '关'}`;
   el.btnToggleMatrix.classList.toggle('active', state.matrixOpen);
   el.timelineBar?.classList.toggle('matrix-open', state.matrixOpen);
+  syncTimelineCaption();
   renderArrangementMatrix();
 });
 

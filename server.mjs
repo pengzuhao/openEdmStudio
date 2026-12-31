@@ -183,22 +183,45 @@ async function listSongs() {
   return items;
 }
 
+const ALLOWED_PCM_BITS = new Set([8, 16, 24, 32]);
+const ALLOWED_FLOAT_BITS = new Set([32, 64]);
+
 function parseWavHeader(buf) {
   if (!buf || buf.length < 44) return null;
   if (buf.subarray(0, 4).toString('ascii') !== 'RIFF') return null;
   if (buf.subarray(8, 12).toString('ascii') !== 'WAVE') return null;
   let offset = 12;
+  let fmt = null;
+  let dataSize = 0;
   while (offset + 8 <= buf.length) {
     const chunkId = buf.subarray(offset, offset + 4).toString('ascii');
     const chunkSize = buf.readUInt32LE(offset + 4);
     if (chunkId === 'fmt ') {
       if (offset + 8 + 16 > buf.length || chunkSize < 16) return null;
+      const audioFormat = buf.readUInt16LE(offset + 8);
+      const numChannels = buf.readUInt16LE(offset + 10);
       const sampleRate = buf.readUInt32LE(offset + 12);
+      const blockAlign = buf.readUInt16LE(offset + 20);
       const bitsPerSample = buf.readUInt16LE(offset + 22);
-      if (!sampleRate || !bitsPerSample) return null;
-      return { sampleRate, bitsPerSample };
+      if (audioFormat !== 1 && audioFormat !== 3) return null;
+      if (numChannels < 1 || numChannels > 8) return null;
+      if (!sampleRate || sampleRate <= 0) return null;
+      const allowedBits = audioFormat === 3 ? ALLOWED_FLOAT_BITS : ALLOWED_PCM_BITS;
+      if (!allowedBits.has(bitsPerSample)) return null;
+      const expectedAlign = numChannels * (bitsPerSample / 8);
+      if (blockAlign !== expectedAlign) return null;
+      fmt = { audioFormat, numChannels, sampleRate, blockAlign, bitsPerSample };
+    } else if (chunkId === 'data') {
+      if (chunkSize === 0 || offset + 8 + chunkSize > buf.length) return null;
+      dataSize = chunkSize;
     }
-    offset += 8 + chunkSize + (chunkSize & 1);
+    if (fmt && dataSize > 0) {
+      if (dataSize % fmt.blockAlign !== 0) return null;
+      return fmt;
+    }
+    const nextOffset = offset + 8 + chunkSize + (chunkSize & 1);
+    if (nextOffset <= offset) return null;
+    offset = nextOffset;
   }
   return null;
 }
@@ -207,12 +230,13 @@ function formatWavMasterSpec(wavInfo) {
   const rateKhz = wavInfo.sampleRate % 1000 === 0
     ? String(wavInfo.sampleRate / 1000)
     : (wavInfo.sampleRate / 1000).toFixed(1).replace(/\.0$/, '');
-  return `${rateKhz} kHz / ${wavInfo.bitsPerSample}-bit PCM WAV`;
+  const fmtLabel = wavInfo.audioFormat === 3 ? 'IEEE Float' : 'PCM';
+  return `${rateKhz} kHz / ${wavInfo.bitsPerSample}-bit ${fmtLabel} WAV`;
 }
 
 async function runFfmpeg(args, timeout = 180000) {
   if (process.env.OPENEDM_DISABLE_FFMPEG === '1') {
-    return { ok: false, error: 'ffmpeg 不可用（测试环境已禁用）' };
+    return { ok: false, error: 'ffmpeg 不可用（测试环境已禁用）', stderr: '' };
   }
   const candidates = ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg'];
   let lastErr = null;
@@ -222,21 +246,40 @@ async function runFfmpeg(args, timeout = 180000) {
       return { ok: true, bin };
     } catch (err) {
       lastErr = err;
+      if (err?.code !== 'ENOENT') break;
     }
   }
-  return { ok: false, error: lastErr?.message || 'ffmpeg 不可用' };
+  const stderr = typeof lastErr?.stderr === 'string' ? lastErr.stderr.trim() : '';
+  const cleanMsg = stderr ? stderr.split(/\r?\n/)[0].slice(0, 200) : (lastErr?.code === 'ENOENT' ? 'ffmpeg 不可用' : 'ffmpeg 执行失败');
+  return { ok: false, error: cleanMsg, stderr };
 }
 
 async function transcodeMp3(wavPath, mp3Path) {
-  const r = await runFfmpeg(['-i', wavPath, '-codec:a', 'libmp3lame', '-b:a', '320k', mp3Path], 90000);
-  if (!r.ok) return r;
-  const st = await fs.stat(mp3Path);
-  return { ok: true, size: st.size };
+  const tmpMp3 = `${mp3Path}.tmp.mp3`;
+  try {
+    const r = await runFfmpeg(['-i', wavPath, '-codec:a', 'libmp3lame', '-b:a', '320k', tmpMp3], 90000);
+    if (!r.ok) {
+      await fs.rm(tmpMp3, { force: true }).catch(() => {});
+      return r;
+    }
+    const st = await fs.stat(tmpMp3);
+    if (!st.size) {
+      await fs.rm(tmpMp3, { force: true }).catch(() => {});
+      return { ok: false, error: 'MP3 输出文件为空' };
+    }
+    await fs.rename(tmpMp3, mp3Path);
+    return { ok: true, size: st.size };
+  } catch (err) {
+    await fs.rm(tmpMp3, { force: true }).catch(() => {});
+    return { ok: false, error: err?.message || 'MP3 转码失败' };
+  }
 }
 
 async function renderHighResMasters(srcWavPath, outBaseNoExt, targetRate, { wantWav = false } = {}) {
   const wavOut = `${outBaseNoExt}.wav`;
   const flacOut = `${outBaseNoExt}.flac`;
+  const tmpFlac = `${flacOut}.tmp.flac`;
+  const tmpWav = `${wavOut}.tmp.wav`;
   // Studio audiophile mastering chain:
   // 1) Subsonic cleanup (22 Hz) -> opens headroom & tightens low end
   // 2) Subtle M/S stereo stage width (slev=1.14) -> wider 3D instrument separation without phase collapse
@@ -260,48 +303,78 @@ async function renderHighResMasters(srcWavPath, outBaseNoExt, targetRate, { want
   const fallbackFilter = masterFilter.replace(':resampler=soxr:precision=28', '');
 
   let usedFallbackResampler = false;
-  let fRes = await runFfmpeg([
-    '-i', srcWavPath,
-    '-af', masterFilter,
-    '-c:a', 'flac',
-    '-sample_fmt', 's32',
-    '-bits_per_raw_sample', '24',
-    '-compression_level', '8',
-    flacOut
-  ], 180000);
-  if (!fRes.ok) {
-    usedFallbackResampler = true;
-    fRes = await runFfmpeg([
+  try {
+    let fRes = await runFfmpeg([
       '-i', srcWavPath,
-      '-af', fallbackFilter,
+      '-af', masterFilter,
       '-c:a', 'flac',
       '-sample_fmt', 's32',
       '-bits_per_raw_sample', '24',
       '-compression_level', '8',
-      flacOut
+      tmpFlac
     ], 180000);
-  }
-  if (!fRes.ok) return { ok: false, error: fRes.error };
+    if (!fRes.ok && /resampling engine is unavailable|soxr/i.test(fRes.stderr || '')) {
+      await fs.rm(tmpFlac, { force: true }).catch(() => {});
+      usedFallbackResampler = true;
+      fRes = await runFfmpeg([
+        '-i', srcWavPath,
+        '-af', fallbackFilter,
+        '-c:a', 'flac',
+        '-sample_fmt', 's32',
+        '-bits_per_raw_sample', '24',
+        '-compression_level', '8',
+        tmpFlac
+      ], 180000);
+    }
+    if (!fRes.ok) {
+      await fs.rm(tmpFlac, { force: true }).catch(() => {});
+      return { ok: false, error: fRes.error };
+    }
 
-  const flacStat = await fs.stat(flacOut);
-  let wavStat = null;
-  if (wantWav) {
-    const wRes = await runFfmpeg([
-      '-i', flacOut,
-      '-c:a', 'pcm_s24le',
-      wavOut
-    ], 180000);
-    if (wRes.ok) wavStat = await fs.stat(wavOut);
-  }
+    const flacStat = await fs.stat(tmpFlac);
+    if (!flacStat.size) {
+      await fs.rm(tmpFlac, { force: true }).catch(() => {});
+      return { ok: false, error: 'FLAC 输出文件为空' };
+    }
+    await fs.rename(tmpFlac, flacOut);
 
-  return {
-    ok: true,
-    fallbackNote: usedFallbackResampler ? 'ffmpeg 缺少 libsoxr，已回退至标准重采样' : null,
-    flacPath: flacOut,
-    flacBytes: flacStat.size,
-    wavPath: wavStat ? wavOut : null,
-    wavBytes: wavStat ? wavStat.size : null
-  };
+    let wavStat = null;
+    let wavNote = null;
+    if (wantWav) {
+      const wRes = await runFfmpeg([
+        '-i', flacOut,
+        '-c:a', 'pcm_s24le',
+        tmpWav
+      ], 180000);
+      if (wRes.ok) {
+        const st = await fs.stat(tmpWav);
+        if (st.size > 0) {
+          await fs.rename(tmpWav, wavOut);
+          wavStat = st;
+        } else {
+          await fs.rm(tmpWav, { force: true }).catch(() => {});
+          wavNote = '伴生母带 WAV 输出文件为空';
+        }
+      } else {
+        await fs.rm(tmpWav, { force: true }).catch(() => {});
+        wavNote = `伴生母带 WAV 转码失败：${wRes.error || '未知错误'}`;
+      }
+    }
+
+    return {
+      ok: true,
+      fallbackNote: usedFallbackResampler ? 'ffmpeg 缺少 libsoxr，已回退至标准重采样' : null,
+      wavNote,
+      flacPath: flacOut,
+      flacBytes: flacStat.size,
+      wavPath: wavStat ? wavOut : null,
+      wavBytes: wavStat ? wavStat.size : null
+    };
+  } catch (err) {
+    await fs.rm(tmpFlac, { force: true }).catch(() => {});
+    await fs.rm(tmpWav, { force: true }).catch(() => {});
+    return { ok: false, error: err?.message || '母带处理失败' };
+  }
 }
 
 function isLoopbackHost(hostHeader) {
@@ -399,7 +472,9 @@ export function createStudioServer(options = {}) {
         await ensureDirs();
         const baseWavFile = `${slug}.wav`;
         const baseWavPath = path.join(EXPORTS_DIR, baseWavFile);
-        await fs.writeFile(baseWavPath, wavBuf);
+        const tmpBaseWav = `${baseWavPath}.tmp`;
+        await fs.writeFile(tmpBaseWav, wavBuf);
+        await fs.rename(tmpBaseWav, baseWavPath);
 
         let finalWavFile = baseWavFile;
         let finalWavPath = baseWavPath;
@@ -415,6 +490,7 @@ export function createStudioServer(options = {}) {
         let primaryBytes = wavBuf.length;
         let masterSpec = formatWavMasterSpec(wavInfo);
         let masterNote = null;
+        let wavNote = null;
 
         if (quality === 'hires' || quality === 'master192') {
           const targetRate = quality === 'master192' ? 192000 : 96000;
@@ -434,11 +510,21 @@ export function createStudioServer(options = {}) {
             masterSpec = quality === 'master192'
               ? '192 kHz / 24-bit 超清母带 FLAC（空间声场精修）'
               : '96 kHz / 24-bit Hi-Res FLAC（空间声场精修）';
-            if (hr.fallbackNote) masterNote = hr.fallbackNote;
+            const notes = [];
+            if (hr.fallbackNote) notes.push(hr.fallbackNote);
+            if (hr.wavNote) {
+              wavNote = hr.wavNote;
+              notes.push(hr.wavNote);
+            }
+            if (notes.length > 0) masterNote = notes.join('；');
             if (hr.wavPath) {
               finalWavFile = `${slug}-${tag}.wav`;
               finalWavPath = hr.wavPath;
               finalWavBytes = hr.wavBytes;
+            } else if (wantWav) {
+              finalWavFile = null;
+              finalWavPath = null;
+              finalWavBytes = null;
             }
           } else {
             masterNote = hr.error;
@@ -477,9 +563,10 @@ export function createStudioServer(options = {}) {
           primaryBytes,
           masterSpec,
           masterNote,
+          wavNote,
           wavFile: finalWavFile,
           wavPath: finalWavPath,
-          wavUrl: `/exports/${encodeURIComponent(finalWavFile)}`,
+          wavUrl: finalWavFile ? `/exports/${encodeURIComponent(finalWavFile)}` : null,
           wavBytes: finalWavBytes,
           flacFile,
           flacPath,
@@ -512,8 +599,8 @@ export function createStudioServer(options = {}) {
           }
         }
 
-        // Clean up temporary 48k base WAV when FLAC is the primary master and WAV wasn't requested
-        if (primaryFormat === 'flac' && !wantWav) {
+        // Clean up temporary 48k base WAV when FLAC is the primary master and no mastered WAV is returned
+        if (primaryFormat === 'flac' && (!wantWav || !finalWavPath)) {
           await fs.rm(baseWavPath, { force: true }).catch(() => {});
           result.wavFile = null;
           result.wavPath = null;
@@ -551,18 +638,21 @@ export function createStudioServer(options = {}) {
             try {
               decodedRel = decodeURIComponent(rawRel);
             } catch {}
-            if (decodedRel && !decodedRel.includes('\0')) {
-              const syntaxResolved = safeResolve(STEMS_DIR, decodedRel);
-              if (syntaxResolved && syntaxResolved !== STEMS_DIR && path.extname(syntaxResolved).toLowerCase() === '.lrc') {
-                const resolved = await safeResolveReal(STEMS_DIR, decodedRel);
-                if (!resolved) {
-                  return sendJson(res, 403, { error: '歌词路径越界或指向非法软链接' });
-                }
-                const realStems = await fs.realpath(STEMS_DIR).catch(() => STEMS_DIR);
-                if (resolved !== realStems && path.extname(resolved).toLowerCase() === '.lrc') {
-                  filePath = resolved;
-                  outSrc = existingSrc;
-                }
+            const syntaxResolved = decodedRel && !decodedRel.includes('\0')
+              ? safeResolve(STEMS_DIR, decodedRel)
+              : null;
+            if (!decodedRel || decodedRel.includes('\0') || !syntaxResolved || syntaxResolved === STEMS_DIR) {
+              return sendJson(res, 403, { error: '歌词路径越界或指向非法软链接' });
+            }
+            if (path.extname(syntaxResolved).toLowerCase() === '.lrc') {
+              const resolved = await safeResolveReal(STEMS_DIR, decodedRel);
+              if (!resolved) {
+                return sendJson(res, 403, { error: '歌词路径越界或指向非法软链接' });
+              }
+              const realStems = await fs.realpath(STEMS_DIR).catch(() => STEMS_DIR);
+              if (resolved !== realStems && path.extname(resolved).toLowerCase() === '.lrc') {
+                filePath = resolved;
+                outSrc = existingSrc;
               }
             }
           }

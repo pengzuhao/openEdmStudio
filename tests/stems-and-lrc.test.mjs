@@ -504,3 +504,141 @@ test('POST /api/export/wav degrades gracefully to WAV when OPENEDM_DISABLE_FFMPE
     }
   }
 });
+
+test('POST /api/export/wav rejects truncated or invalid WAV without writing exports and supports IEEE Float WAV', async () => {
+  const prevDisable = process.env.OPENEDM_DISABLE_FFMPEG;
+  process.env.OPENEDM_DISABLE_FFMPEG = '1';
+  const server = createStudioServer();
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const slug = `__test_wav_hdr_${Date.now()}__`;
+  const exportsDir = path.join(ROOT, 'exports');
+
+  function makeWav({ audioFormat = 1, numChannels = 2, sampleRate = 48000, bitsPerSample = 16, dataSizeHeader = 0, dataPayload = Buffer.alloc(0), dataTag = 'data' } = {}) {
+    const buf = Buffer.alloc(44 + dataPayload.length);
+    buf.write('RIFF', 0, 'ascii');
+    buf.writeUInt32LE(36 + dataPayload.length, 4);
+    buf.write('WAVE', 8, 'ascii');
+    buf.write('fmt ', 12, 'ascii');
+    buf.writeUInt32LE(16, 16);
+    buf.writeUInt16LE(audioFormat, 20);
+    buf.writeUInt16LE(numChannels, 22);
+    buf.writeUInt32LE(sampleRate, 24);
+    const blockAlign = numChannels * Math.max(1, bitsPerSample / 8);
+    buf.writeUInt32LE(Math.round(sampleRate * blockAlign), 28);
+    buf.writeUInt16LE(Math.round(blockAlign), 32);
+    buf.writeUInt16LE(bitsPerSample, 34);
+    buf.write(dataTag, 36, 'ascii');
+    buf.writeUInt32LE(dataSizeHeader, 40);
+    if (dataPayload.length) dataPayload.copy(buf, 44);
+    return buf;
+  }
+
+  try {
+    const beforeExports = (await fs.readdir(exportsDir)).sort();
+
+    // 1. 44-byte truncated WAV without data chunk (and zero-length / truncated data chunk) => HTTP 400
+    const badWavs = [
+      { label: 'no-data-chunk-44b', buf: makeWav({ dataTag: 'JUNK', dataSizeHeader: 0 }) },
+      { label: 'zero-data-chunk-44b', buf: makeWav({ dataTag: 'data', dataSizeHeader: 0 }) },
+      { label: 'truncated-data-44b', buf: makeWav({ dataTag: 'data', dataSizeHeader: 128 }) },
+      { label: 'truncated-1b-for-10000b', buf: makeWav({ dataTag: 'data', dataSizeHeader: 10000, dataPayload: Buffer.alloc(1) }) },
+      { label: 'unaligned-data-5b-stereo16', buf: makeWav({ numChannels: 2, bitsPerSample: 16, dataSizeHeader: 5, dataPayload: Buffer.alloc(5) }) },
+      { label: 'bad-format-2', buf: makeWav({ audioFormat: 2, dataSizeHeader: 8, dataPayload: Buffer.alloc(8) }) },
+      { label: 'float-16bit-invalid', buf: makeWav({ audioFormat: 3, bitsPerSample: 16, dataSizeHeader: 8, dataPayload: Buffer.alloc(8) }) },
+      { label: 'pcm-64bit-invalid', buf: makeWav({ audioFormat: 1, bitsPerSample: 64, dataSizeHeader: 16, dataPayload: Buffer.alloc(16) }) },
+      { label: 'bad-channels-0', buf: makeWav({ numChannels: 0, dataSizeHeader: 8, dataPayload: Buffer.alloc(8) }) },
+      { label: 'bad-channels-9', buf: makeWav({ numChannels: 9, dataSizeHeader: 8, dataPayload: Buffer.alloc(8) }) },
+      { label: 'bad-bits-20', buf: makeWav({ bitsPerSample: 20, dataSizeHeader: 8, dataPayload: Buffer.alloc(8) }) }
+    ];
+    for (const item of badWavs) {
+      const res = await fetch(`${base}/api/export/wav?slug=${slug}&mp3=0&quality=standard`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: item.buf
+      });
+      assert.equal(res.status, 400, `Expected HTTP 400 for ${item.label}`);
+    }
+    const afterBadExports = (await fs.readdir(exportsDir)).sort();
+    assert.deepEqual(afterBadExports, beforeExports, 'exports/ must remain unchanged on rejected WAV uploads');
+
+    // 2. Valid 32-bit IEEE Float WAV (audioFormat=3) => HTTP 200 with IEEE Float masterSpec
+    const floatPayload = Buffer.alloc(16 * 2 * 4);
+    for (let i = 0; i < 16; i++) {
+      const sample = Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.5;
+      floatPayload.writeFloatLE(sample, i * 8);
+      floatPayload.writeFloatLE(sample, i * 8 + 4);
+    }
+    const floatWav = makeWav({
+      audioFormat: 3,
+      numChannels: 2,
+      sampleRate: 48000,
+      bitsPerSample: 32,
+      dataSizeHeader: floatPayload.length,
+      dataPayload: floatPayload
+    });
+    const okRes = await fetch(`${base}/api/export/wav?slug=${slug}&mp3=0&quality=standard`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: floatWav
+    });
+    assert.equal(okRes.status, 200);
+    const okData = await okRes.json();
+    assert.equal(okData.masterSpec, '48 kHz / 32-bit IEEE Float WAV');
+  } finally {
+    server.close();
+    if (prevDisable === undefined) {
+      delete process.env.OPENEDM_DISABLE_FFMPEG;
+    } else {
+      process.env.OPENEDM_DISABLE_FFMPEG = prevDisable;
+    }
+    const entries = await fs.readdir(exportsDir).catch(() => []);
+    for (const f of entries) {
+      if (f.startsWith(slug)) {
+        await fs.rm(path.join(exportsDir, f), { force: true }).catch(() => {});
+      }
+    }
+  }
+});
+
+test('PUT /api/lyrics/:slug rejects syntactic traversal /stems/../../evil.lrc with HTTP 403 and zero writes', async () => {
+  const server = createStudioServer();
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const slug = `__test_lyr_trav_${Date.now()}__`;
+  const songPath = path.join(ROOT, 'songs', `${slug}.json`);
+  const stemsDir = path.join(ROOT, 'stems');
+  const orphanDir = path.join(stemsDir, slug);
+  const evilPath = path.resolve(stemsDir, '../../evil.lrc');
+
+  try {
+    const beforeStems = (await fs.readdir(stemsDir)).sort();
+    const evilExistedBefore = await fs.access(evilPath).then(() => true, () => false);
+
+    const baseSong = JSON.parse(await fs.readFile(path.join(ROOT, 'songs/neon-protocol.json'), 'utf8'));
+    baseSong.lyrics = { src: '/stems/../../evil.lrc', offsetSec: 0 };
+    await fs.writeFile(songPath, JSON.stringify(baseSong, null, 2), 'utf8');
+
+    const res = await fetch(`${base}/api/lyrics/${slug}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      body: '[00:01.00]should-not-write\n'
+    });
+    assert.equal(res.status, 403);
+    const data = await res.json();
+    assert.equal(data.error, '歌词路径越界或指向非法软链接');
+
+    const afterStems = (await fs.readdir(stemsDir)).sort();
+    assert.deepEqual(afterStems, beforeStems, 'stems/ must not gain any files or directories');
+    await assert.rejects(() => fs.access(orphanDir));
+    if (!evilExistedBefore) {
+      await assert.rejects(() => fs.access(evilPath));
+    }
+  } finally {
+    server.close();
+    await fs.rm(songPath, { force: true }).catch(() => {});
+    await fs.rm(orphanDir, { recursive: true, force: true }).catch(() => {});
+  }
+});
