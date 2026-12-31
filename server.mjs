@@ -8,6 +8,7 @@ import {
   validateSong,
   sanitizeSlug,
   isValidSongSlug,
+  normalizeFolderPath,
   songHasEffectiveNotes,
   computeTotalBars,
   computeSongDurationSec
@@ -40,10 +41,10 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml'
 };
 
-async function ensureDirs() {
-  await fs.mkdir(SONGS_DIR, { recursive: true });
-  await fs.mkdir(EXPORTS_DIR, { recursive: true });
-  await fs.mkdir(STEMS_DIR, { recursive: true });
+async function ensureDirs(songsDir = SONGS_DIR, exportsDir = EXPORTS_DIR, stemsDir = STEMS_DIR) {
+  await fs.mkdir(songsDir, { recursive: true });
+  await fs.mkdir(exportsDir, { recursive: true });
+  await fs.mkdir(stemsDir, { recursive: true });
 }
 
 function sendJson(res, status, data) {
@@ -139,49 +140,178 @@ async function serveStaticFile(res, filePath) {
   }
 }
 
-async function listSongs() {
-  await ensureDirs();
-  const entries = await fs.readdir(SONGS_DIR);
-  const items = [];
-  for (const file of entries.sort()) {
-    if (!file.endsWith('.json')) continue;
-    const slug = file.slice(0, -5);
-    const full = path.join(SONGS_DIR, file);
-    try {
-      const raw = await fs.readFile(full, 'utf8');
-      const song = JSON.parse(raw);
-      const check = validateSong(song);
-      items.push({
-        slug,
-        filename: file,
-        title: song.title || slug,
-        bpm: song.bpm || 0,
-        key: song.key || '',
-        genre: song.genre || '',
-        bars: computeTotalBars(song),
-        durationSec: Math.round(computeSongDurationSec(song)),
-        hasStems: Array.isArray(song.audioTracks) && song.audioTracks.length > 0,
-        stemCount: Array.isArray(song.audioTracks) ? song.audioTracks.length : 0,
-        hasLyrics: Boolean(song.lyrics?.src || song.lyrics?.content),
-        valid: check.valid,
-        errors: check.errors
-      });
-    } catch (err) {
-      items.push({
-        slug,
-        filename: file,
-        title: slug,
-        bpm: 0,
-        key: '',
-        genre: '',
-        bars: 0,
-        durationSec: 0,
-        valid: false,
-        errors: [`JSON 解析失败: ${err.message}`]
-      });
-    }
+function formatSongId(folder, slug) {
+  return folder ? `${folder}/${slug}` : slug;
+}
+
+function songRelPath(folder, slug) {
+  return folder ? path.join(...folder.split('/'), `${slug}.json`) : `${slug}.json`;
+}
+
+function folderRelPath(folder) {
+  return folder ? path.join(...folder.split('/')) : '';
+}
+
+function parseFolderParam(url) {
+  const raw = url.searchParams.get('folder');
+  if (raw === null) return { ok: true, folder: '' };
+  const folder = normalizeFolderPath(raw);
+  if (folder === null) {
+    return {
+      ok: false,
+      error: '非法目录路径：最多 8 层、总长 ≤ 240 字符，且不能包含 ..、隐藏段、\\ 或特殊字符'
+    };
   }
-  return items;
+  return { ok: true, folder };
+}
+
+async function listSongsAndFolders(songsDir = SONGS_DIR, exportsDir = EXPORTS_DIR, stemsDir = STEMS_DIR) {
+  await ensureDirs(songsDir, exportsDir, stemsDir);
+  let realRoot;
+  try {
+    realRoot = await fs.realpath(songsDir);
+  } catch {
+    return { songs: [], folders: [] };
+  }
+
+  const folders = [];
+  const songs = [];
+  const visited = new Set([realRoot]);
+
+  const walk = async (dir, relFolder) => {
+    let entries;
+    try {
+      entries = await fs.readdir(dir);
+    } catch {
+      return;
+    }
+    for (const name of entries.sort()) {
+      if (name.startsWith('.')) continue;
+      const full = path.join(dir, name);
+      let realTarget;
+      try {
+        realTarget = await fs.realpath(full);
+      } catch {
+        continue;
+      }
+      if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) {
+        continue;
+      }
+      let st;
+      try {
+        st = await fs.stat(realTarget);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        if (visited.has(realTarget)) continue;
+        visited.add(realTarget);
+        const childFolder = relFolder ? `${relFolder}/${name}` : name;
+        folders.push(childFolder);
+        await walk(full, childFolder);
+      } else if (st.isFile() && name.endsWith('.json') && !name.includes('.tmp')) {
+        const slug = name.slice(0, -5);
+        const id = formatSongId(relFolder, slug);
+        try {
+          const raw = await fs.readFile(realTarget, 'utf8');
+          const song = JSON.parse(raw);
+          const check = validateSong(song);
+          songs.push({
+            slug,
+            folder: relFolder,
+            id,
+            filename: name,
+            title: song.title || slug,
+            bpm: song.bpm || 0,
+            key: song.key || '',
+            genre: song.genre || '',
+            bars: computeTotalBars(song),
+            durationSec: Math.round(computeSongDurationSec(song)),
+            hasStems: Array.isArray(song.audioTracks) && song.audioTracks.length > 0,
+            stemCount: Array.isArray(song.audioTracks) ? song.audioTracks.length : 0,
+            hasLyrics: Boolean(song.lyrics?.src || song.lyrics?.content),
+            valid: check.valid,
+            errors: check.errors
+          });
+        } catch (err) {
+          songs.push({
+            slug,
+            folder: relFolder,
+            id,
+            filename: name,
+            title: slug,
+            bpm: 0,
+            key: '',
+            genre: '',
+            bars: 0,
+            durationSec: 0,
+            hasStems: false,
+            stemCount: 0,
+            hasLyrics: false,
+            valid: false,
+            errors: [`JSON 解析失败: ${err.message}`]
+          });
+        }
+      }
+    }
+  };
+
+  await walk(songsDir, '');
+  folders.sort();
+  songs.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return { songs, folders };
+}
+
+async function findExistingSlugFolder(songsDir, slug) {
+  let realRoot;
+  try {
+    realRoot = await fs.realpath(songsDir);
+  } catch {
+    return null;
+  }
+
+  const targetFile = `${slug}.json`;
+  const visited = new Set([realRoot]);
+
+  const walk = async (dir, relFolder) => {
+    let entries;
+    try {
+      entries = await fs.readdir(dir);
+    } catch {
+      return null;
+    }
+    for (const name of entries.sort()) {
+      if (name.startsWith('.')) continue;
+      const full = path.join(dir, name);
+      let realTarget;
+      try {
+        realTarget = await fs.realpath(full);
+      } catch {
+        continue;
+      }
+      if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) {
+        continue;
+      }
+      let st;
+      try {
+        st = await fs.stat(realTarget);
+      } catch {
+        continue;
+      }
+      if (st.isDirectory()) {
+        if (visited.has(realTarget)) continue;
+        visited.add(realTarget);
+        const childFolder = relFolder ? `${relFolder}/${name}` : name;
+        const found = await walk(full, childFolder);
+        if (found !== null) return found;
+      } else if (st.isFile() && name === targetFile) {
+        return relFolder;
+      }
+    }
+    return null;
+  };
+
+  return walk(songsDir, '');
 }
 
 const ALLOWED_PCM_BITS = new Set([8, 16, 24, 32]);
@@ -395,7 +525,10 @@ function isLoopbackOrigin(req) {
 
 export function createStudioServer(options = {}) {
   const { onRenderComplete } = options;
-  const importer = options.importer || new ImportManager({ songsDir: SONGS_DIR, stemsDir: STEMS_DIR });
+  const songsDir = options.songsDir || SONGS_DIR;
+  const exportsDir = options.exportsDir || EXPORTS_DIR;
+  const stemsDir = options.stemsDir || STEMS_DIR;
+  const importer = options.importer || new ImportManager({ songsDir, stemsDir });
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -493,24 +626,265 @@ export function createStudioServer(options = {}) {
         return sendJson(res, 200, job);
       }
 
-      // API: list songs
+      // API: create folder recursively under songs/
+      if (req.method === 'POST' && pathname === '/api/folders') {
+        if (!isLoopbackOrigin(req)) {
+          return sendJson(res, 403, { error: 'Forbidden: loopback Origin required' });
+        }
+        const buf = await readBodyBuffer(req, 64 * 1024);
+        let payload;
+        try {
+          payload = JSON.parse(buf.toString('utf8'));
+        } catch (err) {
+          return sendJson(res, 400, { error: `JSON 语法错误: ${err.message}` });
+        }
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          return sendJson(res, 400, { error: '请求体必须是 JSON 对象' });
+        }
+        const folder = normalizeFolderPath(payload.path);
+        if (folder === null || folder === '') {
+          return sendJson(res, 400, {
+            error: '非法目录路径：不能为空，最多 8 层、总长 ≤ 240 字符，且不能包含 ..、隐藏段、\\ 或特殊字符'
+          });
+        }
+        await ensureDirs(songsDir, exportsDir, stemsDir);
+        const targetPath = await safeResolveReal(songsDir, folderRelPath(folder));
+        if (!targetPath) {
+          return sendJson(res, 403, { error: '目录路径越界或指向非法软链接' });
+        }
+        try {
+          await fs.mkdir(targetPath, { recursive: true });
+        } catch (err) {
+          if (err.code === 'EEXIST' || err.code === 'ENOTDIR') {
+            return sendJson(res, 409, { error: `路径与已有文件冲突: ${folder}` });
+          }
+          throw err;
+        }
+        const { folders } = await listSongsAndFolders(songsDir, exportsDir, stemsDir);
+        return sendJson(res, 200, { ok: true, path: folder, folders });
+      }
+
+      // API: rename folder under songs/
+      if (req.method === 'POST' && pathname === '/api/folders/rename') {
+        if (!isLoopbackOrigin(req)) {
+          return sendJson(res, 403, { error: 'Forbidden: loopback Origin required' });
+        }
+        const buf = await readBodyBuffer(req, 64 * 1024);
+        let payload;
+        try {
+          payload = JSON.parse(buf.toString('utf8'));
+        } catch (err) {
+          return sendJson(res, 400, { error: `JSON 语法错误: ${err.message}` });
+        }
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          return sendJson(res, 400, { error: '请求体必须是 JSON 对象' });
+        }
+        const from = normalizeFolderPath(payload.from);
+        const to = normalizeFolderPath(payload.to);
+        if (from === null || from === '' || to === null || to === '') {
+          return sendJson(res, 400, { error: '非法源或目标目录路径' });
+        }
+        if (from === to || to.startsWith(`${from}/`)) {
+          return sendJson(res, 400, { error: '不能将目录重命名或移动到自身或其子目录内' });
+        }
+        await ensureDirs(songsDir, exportsDir, stemsDir);
+        const fromPath = await safeResolveReal(songsDir, folderRelPath(from));
+        const toPath = await safeResolveReal(songsDir, folderRelPath(to));
+        if (!fromPath || !toPath) {
+          return sendJson(res, 403, { error: '目录路径越界或指向非法软链接' });
+        }
+        let fromStat;
+        try {
+          fromStat = await fs.stat(fromPath);
+        } catch (err) {
+          if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
+            return sendJson(res, 404, { error: `找不到源目录: ${from}` });
+          }
+          if (err.code === 'EINVAL' || err.code === 'ELOOP') {
+            return sendJson(res, 400, { error: `源目录路径无效或存在循环软链接: ${from}` });
+          }
+          throw err;
+        }
+        if (!fromStat.isDirectory()) {
+          return sendJson(res, 400, { error: `源路径不是目录: ${from}` });
+        }
+        let realFrom;
+        try {
+          realFrom = await fs.realpath(fromPath);
+        } catch (err) {
+          if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
+            return sendJson(res, 404, { error: `找不到源目录: ${from}` });
+          }
+          if (err.code === 'EINVAL' || err.code === 'ELOOP') {
+            return sendJson(res, 400, { error: `源目录路径无效或存在循环软链接: ${from}` });
+          }
+          throw err;
+        }
+        const toParentReal = await resolveNearestReal(path.dirname(toPath));
+        if (!toParentReal) {
+          return sendJson(res, 403, { error: '目标目录路径越界或指向非法软链接' });
+        }
+        const realTo = path.join(toParentReal, path.basename(toPath));
+        if (realTo === realFrom || realTo.startsWith(realFrom + path.sep)) {
+          return sendJson(res, 400, { error: '不能将目录移动到其自身或子目录内' });
+        }
+        let destExists = false;
+        try {
+          await fs.lstat(toPath);
+          destExists = true;
+        } catch (err) {
+          if (err.code === 'ENOENT') {
+            destExists = false;
+          } else if (err.code === 'ENOTDIR') {
+            return sendJson(res, 400, { error: `目标父路径是普通文件，不是目录: ${to}` });
+          } else if (err.code === 'EINVAL' || err.code === 'ELOOP') {
+            return sendJson(res, 400, { error: `目标目录路径无效或存在循环软链接: ${to}` });
+          } else {
+            throw err;
+          }
+        }
+        if (destExists) {
+          return sendJson(res, 409, { error: `目标目录已存在: ${to}` });
+        }
+        try {
+          await fs.mkdir(path.dirname(toPath), { recursive: true });
+          await fs.rename(fromPath, toPath);
+        } catch (err) {
+          if (err.code === 'EEXIST' || err.code === 'ENOTEMPTY') {
+            return sendJson(res, 409, { error: `目标目录已存在或路径冲突: ${to}` });
+          }
+          if (err.code === 'ENOTDIR') {
+            return sendJson(res, 400, { error: `目标父路径是普通文件，不是目录: ${to}` });
+          }
+          if (err.code === 'EINVAL' || err.code === 'ELOOP') {
+            return sendJson(res, 400, { error: `目录移动路径无效或存在循环/自嵌套: ${to}` });
+          }
+          throw err;
+        }
+        const { folders, songs } = await listSongsAndFolders(songsDir, exportsDir, stemsDir);
+        return sendJson(res, 200, { ok: true, from, to, folders, songs });
+      }
+
+      // API: atomically move a song JSON between folders (stems/<slug>/ stays flat)
+      if (req.method === 'POST' && pathname === '/api/folders/move-song') {
+        if (!isLoopbackOrigin(req)) {
+          return sendJson(res, 403, { error: 'Forbidden: loopback Origin required' });
+        }
+        const buf = await readBodyBuffer(req, 64 * 1024);
+        let payload;
+        try {
+          payload = JSON.parse(buf.toString('utf8'));
+        } catch (err) {
+          return sendJson(res, 400, { error: `JSON 语法错误: ${err.message}` });
+        }
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          return sendJson(res, 400, { error: '请求体必须是 JSON 对象' });
+        }
+        const slug = payload.slug;
+        if (!isValidSongSlug(slug)) {
+          return sendJson(res, 400, {
+            error: '非法歌曲标识：仅允许字母、数字、短横线与下划线'
+          });
+        }
+        const fromFolder = payload.fromFolder === undefined ? '' : normalizeFolderPath(payload.fromFolder);
+        const toFolder = payload.toFolder === undefined ? '' : normalizeFolderPath(payload.toFolder);
+        if (fromFolder === null || toFolder === null) {
+          return sendJson(res, 400, { error: '非法源或目标目录路径' });
+        }
+        await ensureDirs(songsDir, exportsDir, stemsDir);
+        const srcPath = await safeResolveReal(songsDir, songRelPath(fromFolder, slug));
+        const destPath = await safeResolveReal(songsDir, songRelPath(toFolder, slug));
+        if (!srcPath || !destPath) {
+          return sendJson(res, 403, { error: '路径越界或指向非法软链接' });
+        }
+        let srcStat;
+        try {
+          srcStat = await fs.stat(srcPath);
+        } catch (err) {
+          if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
+            return sendJson(res, 404, { error: `找不到歌曲: ${formatSongId(fromFolder, slug)}` });
+          }
+          throw err;
+        }
+        if (!srcStat.isFile()) {
+          return sendJson(res, 404, { error: `找不到歌曲: ${formatSongId(fromFolder, slug)}` });
+        }
+        if (fromFolder !== toFolder) {
+          const destExists = await fs.lstat(destPath).then(() => true).catch((e) => {
+            if (e.code === 'ENOENT') return false;
+            throw e;
+          });
+          if (destExists) {
+            return sendJson(res, 409, {
+              error: `目标目录已存在同名歌曲 "${slug}"`,
+              code: 'SLUG_EXISTS',
+              slug
+            });
+          }
+          await fs.mkdir(path.dirname(destPath), { recursive: true });
+          try {
+            await fs.link(srcPath, destPath);
+            await fs.unlink(srcPath);
+          } catch (err) {
+            if (err.code === 'EEXIST') {
+              return sendJson(res, 409, {
+                error: `目标目录已存在同名歌曲 "${slug}"`,
+                code: 'SLUG_EXISTS',
+                slug
+              });
+            }
+            if (err.code === 'EXDEV' || err.code === 'EPERM' || err.code === 'ENOTSUP') {
+              await fs.rename(srcPath, destPath);
+            } else {
+              throw err;
+            }
+          }
+        }
+        const { folders, songs } = await listSongsAndFolders(songsDir, exportsDir, stemsDir);
+        return sendJson(res, 200, {
+          ok: true,
+          slug,
+          fromFolder,
+          toFolder,
+          id: formatSongId(toFolder, slug),
+          folders,
+          songs
+        });
+      }
+
+      // API: list songs & folders recursively
       if (req.method === 'GET' && pathname === '/api/songs') {
-        const songs = await listSongs();
-        return sendJson(res, 200, { songs, songsDir: SONGS_DIR, exportsDir: EXPORTS_DIR });
+        const { songs, folders } = await listSongsAndFolders(songsDir, exportsDir, stemsDir);
+        return sendJson(res, 200, { songs, folders, songsDir, exportsDir });
       }
 
       // API: get single song
       if (req.method === 'GET' && pathname.startsWith('/api/songs/')) {
+        const fCheck = parseFolderParam(url);
+        if (!fCheck.ok) {
+          return sendJson(res, 400, { error: fCheck.error });
+        }
+        const folder = fCheck.folder;
         const slug = sanitizeSlug(pathname.slice('/api/songs/'.length));
-        const filePath = path.join(SONGS_DIR, `${slug}.json`);
+        const filePath = await safeResolveReal(songsDir, songRelPath(folder, slug));
+        if (!filePath) {
+          return sendJson(res, 403, { error: '歌曲路径越界或指向非法软链接' });
+        }
         try {
           const raw = await fs.readFile(filePath, 'utf8');
           const song = JSON.parse(raw);
           const validation = validateSong(song);
-          return sendJson(res, 200, { slug, path: filePath, song, validation });
+          return sendJson(res, 200, {
+            slug,
+            folder,
+            id: formatSongId(folder, slug),
+            path: filePath,
+            song,
+            validation
+          });
         } catch (err) {
-          if (err.code === 'ENOENT') {
-            return sendJson(res, 404, { error: `找不到歌曲配置: ${slug}.json` });
+          if (err.code === 'ENOENT' || err.code === 'ENOTDIR') {
+            return sendJson(res, 404, { error: `找不到歌曲配置: ${formatSongId(folder, slug)}.json` });
           }
           return sendJson(res, 400, { error: `配置文件解析失败: ${err.message}` });
         }
@@ -518,12 +892,20 @@ export function createStudioServer(options = {}) {
 
       // API: save song config
       if (req.method === 'PUT' && pathname.startsWith('/api/songs/')) {
+        if (!isLoopbackOrigin(req)) {
+          return sendJson(res, 403, { error: 'Forbidden: loopback Origin required' });
+        }
         const rawSlug = pathname.slice('/api/songs/'.length);
         if (!isValidSongSlug(rawSlug)) {
           return sendJson(res, 400, {
             error: '非法文件名：仅允许字母、数字、短横线与下划线（不能包含空格、符号或路径分隔符）'
           });
         }
+        const fCheck = parseFolderParam(url);
+        if (!fCheck.ok) {
+          return sendJson(res, 400, { error: fCheck.error });
+        }
+        const folder = fCheck.folder;
         const slug = rawSlug;
         const buf = await readBodyBuffer(req, 5 * 1024 * 1024);
         let song;
@@ -539,16 +921,48 @@ export function createStudioServer(options = {}) {
             errors: validation.errors
           });
         }
-        await ensureDirs();
-        const filePath = path.join(SONGS_DIR, `${slug}.json`);
-        const tmpPath = `${filePath}.tmp`;
-        await fs.writeFile(tmpPath, JSON.stringify(song, null, 2) + '\n', 'utf8');
-        await fs.rename(tmpPath, filePath);
-        return sendJson(res, 200, { ok: true, slug, path: filePath });
+        await ensureDirs(songsDir, exportsDir, stemsDir);
+        const filePath = await safeResolveReal(songsDir, songRelPath(folder, slug));
+        if (!filePath) {
+          return sendJson(res, 403, { error: '歌曲路径越界或指向非法软链接' });
+        }
+        const existingFolder = await findExistingSlugFolder(songsDir, slug);
+        if (existingFolder !== null && existingFolder !== folder) {
+          return sendJson(res, 409, {
+            error: `歌曲 ID "${slug}" 已存在于目录 "${existingFolder || '根目录'}"，请先移动原曲或更换 ID`,
+            code: 'SLUG_EXISTS',
+            slug,
+            existingFolder
+          });
+        }
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+        try {
+          await fs.writeFile(tmpPath, JSON.stringify(song, null, 2) + '\n', 'utf8');
+          await fs.rename(tmpPath, filePath);
+        } catch (err) {
+          await fs.rm(tmpPath, { force: true }).catch(() => {});
+          throw err;
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          slug,
+          folder,
+          id: formatSongId(folder, slug),
+          path: filePath
+        });
       }
 
       // API: export compiled audio (Standard 48k WAV / Hi-Res 96k-24bit FLAC / 超清母带 192k-24bit FLAC)
       if (req.method === 'POST' && pathname === '/api/export/wav') {
+        if (!isLoopbackOrigin(req)) {
+          return sendJson(res, 403, { error: 'Forbidden: loopback Origin required' });
+        }
+        const fCheck = parseFolderParam(url);
+        if (!fCheck.ok) {
+          return sendJson(res, 400, { error: fCheck.error });
+        }
+        const folder = fCheck.folder;
         const slug = sanitizeSlug(url.searchParams.get('slug') || 'track');
         const wantMp3 = url.searchParams.get('mp3') !== '0';
         const wantWav = url.searchParams.get('wav') === '1';
@@ -563,9 +977,9 @@ export function createStudioServer(options = {}) {
           return sendJson(res, 400, { error: '无效的 WAV 音频数据' });
         }
 
-        await ensureDirs();
+        await ensureDirs(songsDir, exportsDir, stemsDir);
         const baseWavFile = `${slug}.wav`;
-        const baseWavPath = path.join(EXPORTS_DIR, baseWavFile);
+        const baseWavPath = path.join(exportsDir, baseWavFile);
         const tmpBaseWav = `${baseWavPath}.tmp`;
         await fs.writeFile(tmpBaseWav, wavBuf);
         await fs.rename(tmpBaseWav, baseWavPath);
@@ -589,7 +1003,7 @@ export function createStudioServer(options = {}) {
         if (quality === 'hires' || quality === 'master192') {
           const targetRate = quality === 'master192' ? 192000 : 96000;
           const tag = quality === 'master192' ? '192k-24bit-master' : '96k-24bit-hires';
-          const outBase = path.join(EXPORTS_DIR, `${slug}-${tag}`);
+          const outBase = path.join(exportsDir, `${slug}-${tag}`);
           const hr = await renderHighResMasters(baseWavPath, outBase, targetRate, { wantWav });
           if (hr.ok) {
             flacFile = `${slug}-${tag}.flac`;
@@ -630,19 +1044,22 @@ export function createStudioServer(options = {}) {
         let lrcPath = null;
         let lrcUrl = null;
         try {
-          const songRaw = await fs.readFile(path.join(SONGS_DIR, `${slug}.json`), 'utf8');
-          const songObj = JSON.parse(songRaw);
-          let lrcContent = songObj?.lyrics?.content || '';
-          if (!lrcContent && songObj?.lyrics?.src?.startsWith('/stems/')) {
-            const rel = songObj.lyrics.src.slice('/stems/'.length);
-            const srcPath = await safeResolveReal(STEMS_DIR, rel);
-            if (srcPath) lrcContent = await fs.readFile(srcPath, 'utf8').catch(() => '');
-          }
-          if (lrcContent.trim()) {
-            lrcFile = `${slug}.lrc`;
-            lrcPath = path.join(EXPORTS_DIR, lrcFile);
-            await fs.writeFile(lrcPath, lrcContent, 'utf8');
-            lrcUrl = `/exports/${encodeURIComponent(lrcFile)}`;
+          const songPath = await safeResolveReal(songsDir, songRelPath(folder, slug));
+          if (songPath) {
+            const songRaw = await fs.readFile(songPath, 'utf8');
+            const songObj = JSON.parse(songRaw);
+            let lrcContent = songObj?.lyrics?.content || '';
+            if (!lrcContent && songObj?.lyrics?.src?.startsWith('/stems/')) {
+              const rel = songObj.lyrics.src.slice('/stems/'.length);
+              const srcPath = await safeResolveReal(stemsDir, rel);
+              if (srcPath) lrcContent = await fs.readFile(srcPath, 'utf8').catch(() => '');
+            }
+            if (lrcContent.trim()) {
+              lrcFile = `${slug}.lrc`;
+              lrcPath = path.join(exportsDir, lrcFile);
+              await fs.writeFile(lrcPath, lrcContent, 'utf8');
+              lrcUrl = `/exports/${encodeURIComponent(lrcFile)}`;
+            }
           }
         } catch {}
 
@@ -681,7 +1098,7 @@ export function createStudioServer(options = {}) {
 
         if (wantMp3) {
           const mp3File = `${slug}.mp3`;
-          const mp3Path = path.join(EXPORTS_DIR, mp3File);
+          const mp3Path = path.join(exportsDir, mp3File);
           const tr = await transcodeMp3(flacPath || baseWavPath, mp3Path);
           if (tr.ok) {
             result.mp3File = mp3File;
@@ -710,20 +1127,32 @@ export function createStudioServer(options = {}) {
 
       // API: save .lrc lyrics file (in-place when song already configures /stems/*.lrc)
       if (req.method === 'PUT' && pathname.startsWith('/api/lyrics/')) {
+        if (!isLoopbackOrigin(req)) {
+          return sendJson(res, 403, { error: 'Forbidden: loopback Origin required' });
+        }
         const rawSlug = pathname.slice('/api/lyrics/'.length);
         if (!isValidSongSlug(rawSlug)) {
           return sendJson(res, 400, {
             error: '非法歌曲标识：仅允许字母、数字、下划线与短横线'
           });
         }
+        const fCheck = parseFolderParam(url);
+        if (!fCheck.ok) {
+          return sendJson(res, 400, { error: fCheck.error });
+        }
+        const folder = fCheck.folder;
         const slug = rawSlug;
         const buf = await readBodyBuffer(req, 1024 * 1024);
         const text = buf.toString('utf8');
 
         let filePath = null;
         let outSrc = null;
+        const songPath = await safeResolveReal(songsDir, songRelPath(folder, slug));
+        if (!songPath) {
+          return sendJson(res, 403, { error: '歌曲路径越界或指向非法软链接' });
+        }
         try {
-          const songRaw = await fs.readFile(path.join(SONGS_DIR, `${slug}.json`), 'utf8');
+          const songRaw = await fs.readFile(songPath, 'utf8');
           const songObj = JSON.parse(songRaw);
           const existingSrc = typeof songObj?.lyrics?.src === 'string' ? songObj.lyrics.src.trim() : '';
           if (existingSrc.startsWith('/stems/')) {
@@ -733,17 +1162,17 @@ export function createStudioServer(options = {}) {
               decodedRel = decodeURIComponent(rawRel);
             } catch {}
             const syntaxResolved = decodedRel && !decodedRel.includes('\0')
-              ? safeResolve(STEMS_DIR, decodedRel)
+              ? safeResolve(stemsDir, decodedRel)
               : null;
-            if (!decodedRel || decodedRel.includes('\0') || !syntaxResolved || syntaxResolved === STEMS_DIR) {
+            if (!decodedRel || decodedRel.includes('\0') || !syntaxResolved || syntaxResolved === stemsDir) {
               return sendJson(res, 403, { error: '歌词路径越界或指向非法软链接' });
             }
             if (path.extname(syntaxResolved).toLowerCase() === '.lrc') {
-              const resolved = await safeResolveReal(STEMS_DIR, decodedRel);
+              const resolved = await safeResolveReal(stemsDir, decodedRel);
               if (!resolved) {
                 return sendJson(res, 403, { error: '歌词路径越界或指向非法软链接' });
               }
-              const realStems = await fs.realpath(STEMS_DIR).catch(() => STEMS_DIR);
+              const realStems = await fs.realpath(stemsDir).catch(() => stemsDir);
               if (resolved !== realStems && path.extname(resolved).toLowerCase() === '.lrc') {
                 filePath = resolved;
                 outSrc = existingSrc;
@@ -753,7 +1182,7 @@ export function createStudioServer(options = {}) {
         } catch {}
 
         if (!filePath) {
-          filePath = path.join(STEMS_DIR, slug, 'lyrics.lrc');
+          filePath = path.join(stemsDir, slug, 'lyrics.lrc');
           outSrc = `/stems/${slug}/lyrics.lrc`;
         }
 
@@ -764,6 +1193,9 @@ export function createStudioServer(options = {}) {
 
       // API: headless render error callback (for CLI compile)
       if (req.method === 'POST' && pathname === '/api/render-error') {
+        if (!isLoopbackOrigin(req)) {
+          return sendJson(res, 403, { error: 'Forbidden: loopback Origin required' });
+        }
         const buf = await readBodyBuffer(req, 64 * 1024);
         let payload = { error: 'Unknown render error' };
         try {
@@ -777,6 +1209,13 @@ export function createStudioServer(options = {}) {
 
       // API: export multi-track MIDI
       if (req.method === 'POST' && pathname === '/api/export/midi') {
+        if (!isLoopbackOrigin(req)) {
+          return sendJson(res, 403, { error: 'Forbidden: loopback Origin required' });
+        }
+        const fCheck = parseFolderParam(url);
+        if (!fCheck.ok) {
+          return sendJson(res, 400, { error: fCheck.error });
+        }
         const slug = sanitizeSlug(url.searchParams.get('slug') || 'track');
         const buf = await readBodyBuffer(req, 5 * 1024 * 1024);
         let song;
@@ -789,11 +1228,11 @@ export function createStudioServer(options = {}) {
         if (!validation.valid) {
           return sendJson(res, 400, { error: '配置校验失败，无法导出 MIDI', errors: validation.errors });
         }
-        await ensureDirs();
+        await ensureDirs(songsDir, exportsDir, stemsDir);
         const hasNotes = songHasEffectiveNotes(song);
         const midiBytes = exportSongToMidi(song);
         const midiFile = `${slug}.mid`;
-        const midiPath = path.join(EXPORTS_DIR, midiFile);
+        const midiPath = path.join(exportsDir, midiFile);
         await fs.writeFile(midiPath, midiBytes);
         return sendJson(res, 200, {
           ok: true,
@@ -808,12 +1247,12 @@ export function createStudioServer(options = {}) {
 
       // API: list exported files
       if (req.method === 'GET' && pathname === '/api/exports') {
-        await ensureDirs();
-        const files = await fs.readdir(EXPORTS_DIR);
+        await ensureDirs(songsDir, exportsDir, stemsDir);
+        const files = await fs.readdir(exportsDir);
         const list = [];
         for (const f of files.sort()) {
           if (!/\.(wav|mp3|mid|flac|lrc)$/i.test(f)) continue;
-          const st = await fs.stat(path.join(EXPORTS_DIR, f));
+          const st = await fs.stat(path.join(exportsDir, f));
           list.push({
             file: f,
             url: `/exports/${encodeURIComponent(f)}`,
@@ -821,19 +1260,19 @@ export function createStudioServer(options = {}) {
             mtimeMs: st.mtimeMs
           });
         }
-        return sendJson(res, 200, { exports: list, exportsDir: EXPORTS_DIR });
+        return sendJson(res, 200, { exports: list, exportsDir });
       }
 
       // Static: /stems/*
       if (req.method === 'GET' && pathname.startsWith('/stems/')) {
-        const target = await safeResolveReal(STEMS_DIR, pathname.slice('/stems/'.length));
+        const target = await safeResolveReal(stemsDir, pathname.slice('/stems/'.length));
         if (target && await serveStaticFile(res, target)) return;
         return sendJson(res, 404, { error: '分轨文件不存在' });
       }
 
       // Static: /exports/*
       if (req.method === 'GET' && pathname.startsWith('/exports/')) {
-        const target = await safeResolveReal(EXPORTS_DIR, pathname.slice('/exports/'.length));
+        const target = await safeResolveReal(exportsDir, pathname.slice('/exports/'.length));
         if (target && await serveStaticFile(res, target)) return;
         return sendJson(res, 404, { error: '导出文件不存在' });
       }

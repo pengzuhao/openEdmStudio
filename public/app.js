@@ -10,7 +10,11 @@ import {
   computeTotalBars,
   computeSongDurationSec,
   sanitizeSlug,
-  isValidSongSlug
+  isValidSongSlug,
+  normalizeFolderPath,
+  isValidFolderPath,
+  MAX_FOLDER_DEPTH,
+  MAX_FOLDER_LENGTH
 } from '/lib/schema.mjs';
 import { LivePlayer, buildSectionTimeline, renderSongOffline, getCachedStemPeaks } from './engine.js';
 import { parseLrc, formatLrc, getActiveLyricIndex, joinLyricTokens } from '/lib/lrc.mjs';
@@ -219,10 +223,32 @@ const el = {
   fileMenuWrap: document.getElementById('file-menu-wrap'),
   btnFileMenu: document.getElementById('btn-file-menu'),
   fileMenuPopover: document.getElementById('file-menu-popover'),
+  exportMenuWrap: document.getElementById('export-menu-wrap'),
+  btnExportMenu: document.getElementById('btn-export-menu'),
+  exportMenuPopover: document.getElementById('export-menu-popover'),
   btnTopbarMore: document.getElementById('btn-topbar-more'),
   topbarMorePopover: document.getElementById('topbar-more-popover'),
   songSelect: document.getElementById('song-select'),
+  songPickerWrap: document.getElementById('song-picker-wrap'),
+  btnSongPicker: document.getElementById('btn-song-picker'),
+  songPickerFolder: document.getElementById('song-picker-folder'),
+  songPickerSep: document.getElementById('song-picker-sep'),
+  songPickerTitle: document.getElementById('song-picker-title'),
+  songPickerBpm: document.getElementById('song-picker-bpm'),
+  songLibraryPopover: document.getElementById('song-library-popover'),
+  songLibraryBackdrop: document.getElementById('song-library-backdrop'),
+  btnCloseSongLibrary: document.getElementById('btn-close-song-library'),
+  songLibTree: document.getElementById('song-lib-tree'),
+  songLibSearch: document.getElementById('song-lib-search'),
+  songLibBreadcrumb: document.getElementById('song-lib-breadcrumb'),
+  songLibCount: document.getElementById('song-lib-count'),
+  songLibList: document.getElementById('song-lib-list'),
+  btnFolderNew: document.getElementById('btn-folder-new'),
+  folderRenameWrap: document.getElementById('folder-rename-wrap'),
+  btnFolderRename: document.getElementById('btn-folder-rename'),
+  btnLibImportHere: document.getElementById('btn-lib-import-here'),
   dirtyBadge: document.getElementById('dirty-badge'),
+  dirtyDot: document.getElementById('dirty-dot'),
   btnPlay: document.getElementById('btn-play'),
   playIcon: document.getElementById('play-icon'),
   playLabel: document.getElementById('play-label'),
@@ -247,8 +273,6 @@ const el = {
   qualitySelect: document.getElementById('quality-select'),
   btnCompile: document.getElementById('btn-compile'),
   btnImportAudio: document.getElementById('btn-import-audio'),
-  btnImportAudioInline: document.getElementById('btn-import-audio-inline'),
-  btnImportLrc: document.getElementById('btn-import-lrc'),
   btnToggleLyrics: document.getElementById('btn-toggle-lyrics'),
   btnToggleChords: document.getElementById('btn-toggle-chords'),
   btnToggleJson: document.getElementById('btn-toggle-json'),
@@ -355,10 +379,12 @@ const el = {
   saveAsTitle: document.getElementById('save-as-title'),
   saveAsError: document.getElementById('save-as-error'),
   saveAsOverwriteWrap: document.getElementById('save-as-overwrite-wrap'),
+  saveAsOverwriteText: document.getElementById('save-as-overwrite-text'),
   saveAsOverwriteCheck: document.getElementById('save-as-overwrite-check'),
   saveAsPreview: document.getElementById('save-as-preview'),
   btnCloseSaveAs: document.getElementById('btn-close-save-as'),
   btnSaveAsCancel: document.getElementById('btn-save-as-cancel'),
+  btnSaveAsConfirm: document.getElementById('btn-save-as-confirm'),
   autoAddModal: document.getElementById('auto-add-modal'),
   autoAddForm: document.getElementById('auto-add-form'),
   autoAddTrack: document.getElementById('auto-add-track'),
@@ -392,6 +418,7 @@ const el = {
   importAudioFileInput: document.getElementById('import-audio-file-input'),
   importDropzoneSub: document.getElementById('import-dropzone-sub'),
   importFileList: document.getElementById('import-file-list'),
+  importFolderSelect: document.getElementById('import-folder-select'),
   importMoreOptions: document.getElementById('import-more-options'),
   importTitleInput: document.getElementById('import-title-input'),
   importSlugInput: document.getElementById('import-slug-input'),
@@ -413,7 +440,18 @@ const el = {
   importJobWarnings: document.getElementById('import-job-warnings'),
   importJobHint: document.getElementById('import-job-hint'),
   btnImportRunBg: document.getElementById('btn-import-run-bg'),
-  btnImportCancelJob: document.getElementById('btn-import-cancel-job')
+  btnImportCancelJob: document.getElementById('btn-import-cancel-job'),
+  folderModal: document.getElementById('folder-modal'),
+  folderModalTitle: document.getElementById('folder-modal-title'),
+  folderModalContext: document.getElementById('folder-modal-context'),
+  folderModalLabel: document.getElementById('folder-modal-label'),
+  folderModalForm: document.getElementById('folder-modal-form'),
+  folderModalInput: document.getElementById('folder-modal-input'),
+  folderModalError: document.getElementById('folder-modal-error'),
+  folderModalPreview: document.getElementById('folder-modal-preview'),
+  btnCloseFolderModal: document.getElementById('btn-close-folder-modal'),
+  btnFolderModalCancel: document.getElementById('btn-folder-modal-cancel'),
+  btnFolderModalConfirm: document.getElementById('btn-folder-modal-confirm')
 };
 
 // ── Live Player, Meters & Spectrum Loop ────────────────────────────────────
@@ -969,7 +1007,12 @@ function getAudioTracksSig(song) {
 
 function syncDirtyBadge() {
   const isDirty = syncDirtyFlag();
-  el.dirtyBadge.classList.toggle('hidden', !isDirty);
+  // Keep topbar height strictly constant (0px jump) via inline dot inside #btn-save
+  el.dirtyDot?.classList.toggle('hidden', !isDirty);
+  el.dirtyBadge?.classList.add('hidden');
+  if (el.btnSave) {
+    el.btnSave.title = isDirty ? '有未保存修改，点击保存配置到磁盘 (⌘S)' : '保存配置到磁盘 (⌘S)';
+  }
 }
 
 function updateHistoryButtons() {
@@ -1074,6 +1117,7 @@ function updateSongMeta() {
 }
 
 function updateMidiButton() {
+  if (!el.btnMidi) return;
   const hasNotes = songHasMidiNotes(state.song);
   el.btnMidi.disabled = !hasNotes;
   el.btnMidi.title = hasNotes
@@ -1106,13 +1150,7 @@ function syncTimelineCaption() {
 
 function syncCompileButtonLabel() {
   if (!el.btnCompile) return;
-  const quality = el.qualitySelect?.value || 'standard';
-  if (state.tier === 'beginner' && quality !== 'standard') {
-    const suffix = quality === 'master192' ? '192k' : quality === 'hires' ? '96k' : quality;
-    el.btnCompile.textContent = `编译导出 · ${suffix}`;
-  } else {
-    el.btnCompile.textContent = '编译导出';
-  }
+  el.btnCompile.textContent = '编译导出';
 }
 
 function syncLayoutUi() {
@@ -1218,6 +1256,7 @@ function syncLayoutUi() {
 const mobilePopoverSlots = [];
 const mobileMq = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 900px)') : null;
 let fileMenuOpen = false;
+let exportMenuOpen = false;
 
 function isMobileViewport() {
   return mobileMq ? mobileMq.matches : window.innerWidth <= 900;
@@ -1237,17 +1276,64 @@ function closeFileMenu() {
   syncFileMenuUi();
 }
 
+function syncExportMenuUi() {
+  const open = !isMobileViewport() && exportMenuOpen;
+  if (isMobileViewport() && exportMenuOpen) exportMenuOpen = false;
+  el.exportMenuPopover?.classList.toggle('hidden', !open);
+  el.btnExportMenu?.classList.toggle('active', open);
+  el.btnExportMenu?.setAttribute('aria-expanded', String(open));
+}
+
+function closeExportMenu() {
+  if (!exportMenuOpen) return;
+  exportMenuOpen = false;
+  syncExportMenuUi();
+}
+
+function syncSongLibraryUi() {
+  const open = Boolean(state.libraryOpen);
+  el.songLibraryPopover?.classList.toggle('hidden', !open);
+  el.songLibraryBackdrop?.classList.toggle('hidden', !open);
+  el.btnSongPicker?.classList.toggle('open', open);
+  el.btnSongPicker?.setAttribute('aria-expanded', String(open));
+}
+
+function closeSongLibrary() {
+  if (!state.libraryOpen) return;
+  state.libraryOpen = false;
+  syncSongLibraryUi();
+}
+
+function openSongLibrary() {
+  closeFileMenu();
+  closeExportMenu();
+  if (state.topbarMoreOpen) {
+    state.topbarMoreOpen = false;
+    syncTopbarMoreUi();
+  }
+  state.libraryOpen = true;
+  if (state.currentFolder) {
+    expandFolderAncestors(state.currentFolder);
+  }
+  syncSongLibraryUi();
+  renderSongLibraryTree();
+  renderSongLibraryList();
+  setTimeout(() => {
+    if (!isMobileViewport()) el.songLibSearch?.focus();
+  }, 20);
+}
+
 const MOBILE_POPOVER_GROUPS = [
   { id: 'transport', title: '走带与 A/B', hideBeginner: false },
-  { id: 'file', title: '文件与导入', hideBeginner: false },
-  { id: 'quality', title: '导出音质', hideBeginner: true }
+  { id: 'file', title: '工程与导入', hideBeginner: false },
+  { id: 'export', title: '导出', hideBeginner: false }
 ];
 
 function getMobilePopoverGroupId(node) {
   if (node.classList?.contains('lcd-bar')) return 'transport';
   if (node.id === 'btn-solo-vocal' || node.id === 'btn-loop-sec' || node.id === 'ab-tabs') return 'transport';
   if (node.querySelector?.('#btn-undo')) return 'transport';
-  if (node.id === 'quality-select') return 'quality';
+  if (node.id === 'btn-midi' || node.dataset?.exportQuality) return 'export';
   return 'file';
 }
 
@@ -1272,6 +1358,7 @@ function syncTopbarMoreUi() {
   }
   if (mobile || open) {
     closeFileMenu();
+    closeExportMenu();
   }
   el.topbar?.classList.toggle('more-open', open);
   if (el.topbarMorePopover) {
@@ -1314,6 +1401,7 @@ function syncTopbarMoreUi() {
     }
   }
   syncFileMenuUi();
+  syncExportMenuUi();
   if (el.btnTopbarMore) {
     el.btnTopbarMore.textContent = open ? '收起 ▴' : '更多 ▾';
     el.btnTopbarMore.classList.toggle('active', open);
@@ -1459,18 +1547,113 @@ function renderMixPresetStrip() {
   el.mixPresetSlot.title = '一键重配当前曲目混音（可 ⌘Z 撤销）';
 }
 
-// ── API Calls ──────────────────────────────────────────────────────────────
+// ── Folder Helpers & API Calls ─────────────────────────────────────────────
+
+function safeFolderPath(raw) {
+  return normalizeFolderPath(String(raw ?? '')) ?? '';
+}
+
+function buildFolderQuery(folder = '', extra = {}) {
+  const params = new URLSearchParams();
+  const cleanFolder = safeFolderPath(folder);
+  if (cleanFolder) params.set('folder', cleanFolder);
+  for (const [k, v] of Object.entries(extra)) {
+    if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+function formatSongRelPath(slug, folder = '') {
+  const cleanFolder = safeFolderPath(folder);
+  return cleanFolder ? `songs/${cleanFolder}/${slug}.json` : `songs/${slug}.json`;
+}
+
+function getSongCompatId(slug, folder = '') {
+  const cleanFolder = safeFolderPath(folder);
+  return cleanFolder ? `${cleanFolder}/${slug}` : String(slug || '');
+}
+
+function normalizeFoldersFromCatalog(folders, songs) {
+  const set = new Set();
+  const addWithAncestors = (raw) => {
+    const clean = safeFolderPath(raw);
+    if (!clean) return;
+    const parts = clean.split('/');
+    for (let i = 1; i <= parts.length; i++) {
+      set.add(parts.slice(0, i).join('/'));
+    }
+  };
+  if (Array.isArray(folders)) folders.forEach(addWithAncestors);
+  if (Array.isArray(songs)) songs.forEach((s) => addWithAncestors(s?.folder));
+  return Array.from(set).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+}
+
+function applyCatalogPayload(data) {
+  const songs = Array.isArray(data?.songs)
+    ? data.songs.map((item) => {
+      const folder = safeFolderPath(item.folder);
+      return { ...item, folder, id: item.id || getSongCompatId(item.slug, folder) };
+    })
+    : [];
+  state.songsList = songs;
+  state.foldersList = normalizeFoldersFromCatalog(data?.folders, songs);
+  if (state.libSelectedFolder && !state.foldersList.includes(state.libSelectedFolder)) {
+    state.libSelectedFolder = '';
+  }
+  // Auto-expand top-level folders once when catalog first populates
+  if (state.expandedFolders.size === 0 && state.foldersList.length > 0) {
+    for (const f of state.foldersList) {
+      if (!f.includes('/')) state.expandedFolders.add(f);
+    }
+  }
+  renderSongSelect();
+  syncSongPickerHeader();
+  syncImportFolderSelect();
+  if (state.libraryOpen) {
+    renderSongLibraryTree();
+    renderSongLibraryList();
+  }
+}
+
+function expandFolderAncestors(folderPath) {
+  const clean = safeFolderPath(folderPath);
+  if (!clean) return;
+  const parts = clean.split('/');
+  for (let i = 1; i <= parts.length; i++) {
+    state.expandedFolders.add(parts.slice(0, i).join('/'));
+  }
+}
+
+function syncImportFolderSelect(preselectFolder = null) {
+  if (!el.importFolderSelect) return;
+  const desired = preselectFolder !== null
+    ? safeFolderPath(preselectFolder)
+    : safeFolderPath(el.importFolderSelect.value);
+  el.importFolderSelect.innerHTML = '';
+  const rootOpt = document.createElement('option');
+  rootOpt.value = '';
+  rootOpt.textContent = '根目录 (songs/)';
+  el.importFolderSelect.appendChild(rootOpt);
+  for (const folder of state.foldersList) {
+    const opt = document.createElement('option');
+    opt.value = folder;
+    opt.textContent = folder.split('/').join(' / ');
+    el.importFolderSelect.appendChild(opt);
+  }
+  el.importFolderSelect.value = state.foldersList.includes(desired) ? desired : '';
+}
 
 async function fetchSongsList() {
   const res = await fetch('/api/songs');
   if (!res.ok) throw new Error('无法获取歌曲列表');
   const data = await res.json();
-  state.songsList = data.songs || [];
-  renderSongSelect();
+  applyCatalogPayload(data);
 }
 
-async function loadSong(slug) {
-  const res = await fetch(`/api/songs/${encodeURIComponent(slug)}`);
+async function loadSong(slug, folder = '') {
+  const targetFolder = safeFolderPath(folder);
+  const res = await fetch(`/api/songs/${encodeURIComponent(slug)}${buildFolderQuery(targetFolder)}`);
   const data = await res.json();
   if (!res.ok) {
     showBanner(data.error || `加载失败 (${res.status})`, 'error', 0);
@@ -1484,6 +1667,7 @@ async function loadSong(slug) {
   player.playStartSongSec = 0;
 
   state.currentSlug = data.slug;
+  state.currentFolder = safeFolderPath(data.folder ?? targetFolder);
   state.song = data.song;
   state.dirty = false;
   state.loopSectionIndex = null;
@@ -1511,10 +1695,12 @@ async function loadSong(slug) {
   meterHistory.lastSampleTs = 0;
   meterHistory.peakHoldDb = -60;
 
-  el.dirtyBadge.classList.add('hidden');
-  el.songSelect.value = data.slug;
+  el.dirtyBadge?.classList.add('hidden');
+  el.dirtyDot?.classList.add('hidden');
+  if (el.songSelect) el.songSelect.value = getSongCompatId(data.slug, state.currentFolder);
   syncSongSelectTitle();
-  el.jsonPathLabel.textContent = `songs/${data.slug}.json`;
+  syncSongPickerHeader();
+  if (el.jsonPathLabel) el.jsonPathLabel.textContent = formatSongRelPath(data.slug, state.currentFolder);
   el.jsonTextarea.value = JSON.stringify(data.song, null, 2);
   el.jsonErrors.classList.add('hidden');
   el.posReadout.textContent = '01.01';
@@ -1617,15 +1803,18 @@ function updateSoloVocalButton() {
   el.btnSoloVocal.textContent = isOnlyVocal ? '✓ 人声干声中' : '仅听人声干声';
 }
 
-async function saveSong(targetSlug = state.currentSlug, songOverride = null) {
+async function saveSong(targetSlug = state.currentSlug, songOverride = null, targetFolder = state.currentFolder, { onError = null } = {}) {
   const songToSave = songOverride || state.song;
+  const cleanFolder = safeFolderPath(targetFolder);
   if (!songToSave || !targetSlug) return false;
   const check = validateSong(songToSave);
   if (!check.valid) {
-    showBanner(`保存被阻止 — 配置校验失败: ${check.errors[0]}`, 'error', 0);
+    const msg = `保存被阻止 — 配置校验失败: ${check.errors[0]}`;
+    showBanner(msg, 'error', 0);
+    if (typeof onError === 'function') onError(msg);
     return false;
   }
-  const res = await fetch(`/api/songs/${encodeURIComponent(targetSlug)}`, {
+  const res = await fetch(`/api/songs/${encodeURIComponent(targetSlug)}${buildFolderQuery(cleanFolder)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(songToSave)
@@ -1634,26 +1823,30 @@ async function saveSong(targetSlug = state.currentSlug, songOverride = null) {
   if (!res.ok) {
     const detail = data.errors ? data.errors.join('；') : data.error;
     showBanner(`保存失败: ${detail}`, 'error', 0);
+    if (typeof onError === 'function') onError(detail || `保存失败 (HTTP ${res.status})`);
     return false;
   }
   if (songOverride) {
     state.song = songOverride;
   }
-  markSaved(state.song, data.slug);
+  const savedFolder = safeFolderPath(data.folder ?? cleanFolder);
+  markSaved(state.song, data.slug, savedFolder);
   captureMacroBase(state.song, true);
-  el.dirtyBadge.classList.add('hidden');
-  el.jsonPathLabel.textContent = `songs/${data.slug}.json`;
+  el.dirtyBadge?.classList.add('hidden');
+  el.dirtyDot?.classList.add('hidden');
+  if (el.jsonPathLabel) el.jsonPathLabel.textContent = formatSongRelPath(data.slug, savedFolder);
   if (state.drawerTab === 'json') el.jsonTextarea.value = JSON.stringify(state.song, null, 2);
   await fetchSongsList();
-  el.songSelect.value = data.slug;
+  if (el.songSelect) el.songSelect.value = getSongCompatId(data.slug, savedFolder);
   syncSongSelectTitle();
+  syncSongPickerHeader();
   updateSongMeta();
   renderMacroSection();
   showBanner(`已写入配置: ${data.path}`, 'info');
   return true;
 }
 
-// ── Renderers ──────────────────────────────────────────────────────────────
+// ── Song Library Picker (Option A: Anchored Dual-Pane Multi-Level Tree) ────
 
 function syncSongSelectTitle() {
   const opt = el.songSelect?.selectedOptions?.[0];
@@ -1662,7 +1855,36 @@ function syncSongSelectTitle() {
   }
 }
 
+function syncSongPickerHeader() {
+  if (!el.songPickerTitle) return;
+  const activeItem = state.songsList.find(
+    (item) => item.slug === state.currentSlug && safeFolderPath(item.folder) === safeFolderPath(state.currentFolder)
+  );
+  const title = state.song?.title || activeItem?.title || (state.songsList.length === 0 ? '暂无歌曲' : '选择歌曲');
+  const bpm = state.song?.bpm ?? activeItem?.bpm ?? '';
+  const folder = safeFolderPath(state.currentFolder || activeItem?.folder);
+  const shortFolder = folder ? folder.split('/').slice(-2).join(' / ') : '';
+
+  el.songPickerTitle.textContent = title;
+  if (el.songPickerFolder) {
+    el.songPickerFolder.textContent = shortFolder;
+    el.songPickerFolder.classList.toggle('hidden', !shortFolder);
+    el.songPickerFolder.title = folder || '';
+  }
+  if (el.songPickerSep) {
+    el.songPickerSep.classList.toggle('hidden', !shortFolder);
+  }
+  if (el.songPickerBpm) {
+    el.songPickerBpm.textContent = bpm ? String(bpm) : '';
+  }
+  if (el.btnSongPicker) {
+    const folderPrefix = folder ? `[${folder}] ` : '';
+    el.btnSongPicker.title = `${folderPrefix}${title}${bpm ? ` · ${bpm} BPM` : ''}（点击打开多级目录曲库）`;
+  }
+}
+
 function renderSongSelect() {
+  if (!el.songSelect) return;
   el.songSelect.innerHTML = '';
   const stemSongs = state.songsList.filter((item) => item.valid && item.hasStems);
   const synthSongs = state.songsList.filter((item) => item.valid && !item.hasStems);
@@ -1674,10 +1896,13 @@ function renderSongSelect() {
     grp.label = `${label} (${items.length})`;
     for (const item of items) {
       const opt = document.createElement('option');
-      opt.value = item.slug;
+      opt.value = getSongCompatId(item.slug, item.folder);
+      opt.dataset.slug = item.slug;
+      opt.dataset.folder = item.folder || '';
+      const dirHint = item.folder ? `[${item.folder}] ` : '';
       opt.textContent = item.valid
-        ? `${item.title} (${item.bpm} BPM${item.hasStems ? ` · ${item.stemCount} Stems` : ''})`
-        : `[错误] ${item.filename}`;
+        ? `${dirHint}${item.title} (${item.bpm} BPM${item.hasStems ? ` · ${item.stemCount} Stems` : ''})`
+        : `[错误] ${dirHint}${item.filename}`;
       opt.title = opt.textContent;
       grp.appendChild(opt);
     }
@@ -1688,8 +1913,484 @@ function renderSongSelect() {
   appendGroup('⚡ 合成器电音', synthSongs);
   appendGroup('⚠ 异常配置', invalidSongs);
 
-  if (state.currentSlug) el.songSelect.value = state.currentSlug;
+  if (state.currentSlug) el.songSelect.value = getSongCompatId(state.currentSlug, state.currentFolder);
   syncSongSelectTitle();
+}
+
+function countSongsInFolder(prefix) {
+  if (!prefix) return state.songsList.length;
+  return state.songsList.filter((s) => {
+    const f = safeFolderPath(s.folder);
+    return f === prefix || f.startsWith(`${prefix}/`);
+  }).length;
+}
+
+function folderHasChildren(path) {
+  return state.foldersList.some((f) => {
+    const idx = f.lastIndexOf('/');
+    return idx > 0 && f.slice(0, idx) === path;
+  });
+}
+
+function folderAncestorsExpanded(path) {
+  const parts = path.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    const anc = parts.slice(0, i).join('/');
+    if (!state.expandedFolders.has(anc)) return false;
+  }
+  return true;
+}
+
+function renderSongLibraryTree() {
+  if (!el.songLibTree) return;
+  el.songLibTree.innerHTML = '';
+
+  const allRow = document.createElement('div');
+  allRow.className = `lib-tree-row${state.libSelectedFolder === '' ? ' active' : ''}`;
+  allRow.setAttribute('role', 'treeitem');
+  allRow.setAttribute('aria-selected', String(state.libSelectedFolder === ''));
+  allRow.innerHTML = `
+    <span class="lib-tree-chevron" aria-hidden="true">•</span>
+    <span class="lib-tree-name">全部歌曲</span>
+    <span class="lib-tree-count">${state.songsList.length}</span>
+  `;
+  allRow.addEventListener('click', () => {
+    state.libSelectedFolder = '';
+    renderSongLibraryTree();
+    renderSongLibraryList();
+  });
+  el.songLibTree.appendChild(allRow);
+
+  if (state.foldersList.length === 0) {
+    const hint = document.createElement('div');
+    hint.className = 'lib-tree-empty';
+    hint.textContent = '暂无子目录，点「+ 子目录」分类';
+    el.songLibTree.appendChild(hint);
+  }
+
+  for (const folder of state.foldersList) {
+    if (!folderAncestorsExpanded(folder)) continue;
+    const parts = folder.split('/');
+    const depth = parts.length - 1;
+    const name = parts[parts.length - 1];
+    const hasKids = folderHasChildren(folder);
+    const expanded = state.expandedFolders.has(folder);
+    const selected = state.libSelectedFolder === folder;
+
+    const row = document.createElement('div');
+    row.className = `lib-tree-row${selected ? ' active' : ''}`;
+    row.style.paddingLeft = `${7 + depth * 13}px`;
+    row.setAttribute('role', 'treeitem');
+    row.setAttribute('aria-selected', String(selected));
+
+    const chevron = document.createElement('span');
+    chevron.className = 'lib-tree-chevron';
+    chevron.textContent = hasKids ? (expanded ? '▾' : '▸') : '';
+    if (hasKids) {
+      chevron.title = expanded ? '折叠子目录' : '展开子目录';
+      chevron.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (state.expandedFolders.has(folder)) state.expandedFolders.delete(folder);
+        else state.expandedFolders.add(folder);
+        renderSongLibraryTree();
+      });
+    }
+
+    const icon = document.createElement('span');
+    icon.className = 'lib-tree-icon';
+    icon.textContent = hasKids && expanded ? '📂' : '📁';
+
+    const label = document.createElement('span');
+    label.className = 'lib-tree-name';
+    label.textContent = name;
+    label.title = folder;
+
+    const count = document.createElement('span');
+    count.className = 'lib-tree-count';
+    count.textContent = String(countSongsInFolder(folder));
+
+    row.append(chevron, icon, label, count);
+    row.addEventListener('click', () => {
+      state.libSelectedFolder = folder;
+      if (hasKids && !expanded) state.expandedFolders.add(folder);
+      renderSongLibraryTree();
+      renderSongLibraryList();
+    });
+    el.songLibTree.appendChild(row);
+  }
+
+  if (el.btnFolderRename) {
+    el.btnFolderRename.disabled = !state.libSelectedFolder;
+  }
+  if (el.folderRenameWrap) {
+    el.folderRenameWrap.title = state.libSelectedFolder
+      ? `重命名目录：${state.libSelectedFolder}`
+      : '请先选中具体子目录';
+  }
+}
+
+async function handleSelectSongFromLibrary(targetSlug, targetFolder) {
+  const cleanFolder = safeFolderPath(targetFolder);
+  if (targetSlug === state.currentSlug && cleanFolder === safeFolderPath(state.currentFolder)) {
+    closeSongLibrary();
+    return;
+  }
+  if (state.dirty) {
+    const ok = await openConfirmModal({
+      title: '切换歌曲确认',
+      message: '当前配置有未保存修改，切换歌曲将丢弃这些修改，确定继续吗？',
+      confirmLabel: '丢弃并切换',
+      cancelLabel: '留在当前曲目',
+      danger: true
+    });
+    if (!ok) return;
+  }
+  closeSongLibrary();
+  await loadSong(targetSlug, cleanFolder);
+}
+
+async function handleMoveSongFolder(item, toFolderRaw) {
+  const fromFolder = safeFolderPath(item.folder);
+  const toFolder = safeFolderPath(toFolderRaw);
+  if (fromFolder === toFolder) return;
+
+  try {
+    const res = await fetch('/api/folders/move-song', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug: item.slug, fromFolder, toFolder })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `移动失败 (${res.status})`);
+
+    const nextFolder = safeFolderPath(data.toFolder ?? toFolder);
+    if (item.slug === state.currentSlug && fromFolder === safeFolderPath(state.currentFolder)) {
+      state.currentFolder = nextFolder;
+      if (el.jsonPathLabel) el.jsonPathLabel.textContent = formatSongRelPath(state.currentSlug, nextFolder);
+    }
+    if (nextFolder) expandFolderAncestors(nextFolder);
+    if (Array.isArray(data.songs) && Array.isArray(data.folders)) {
+      applyCatalogPayload(data);
+    } else {
+      await fetchSongsList();
+    }
+    syncSongPickerHeader();
+    renderSongLibraryTree();
+    renderSongLibraryList();
+    showBanner(`已将「${item.title || item.slug}」移动到 ${nextFolder ? nextFolder : '根目录 (songs/)'}`, 'info', 2800);
+  } catch (err) {
+    showBanner(`移动歌曲失败：${err.message}`, 'error', 5000);
+    renderSongLibraryList();
+  }
+}
+
+function renderSongLibraryList() {
+  if (!el.songLibList) return;
+  const q = String(state.libSearch || '').trim().toLowerCase();
+  const selFolder = safeFolderPath(state.libSelectedFolder);
+
+  const filtered = state.songsList.filter((item) => {
+    const itemFolder = safeFolderPath(item.folder);
+    const matchFolder = q
+      ? true
+      : (!selFolder || itemFolder === selFolder || itemFolder.startsWith(`${selFolder}/`));
+    if (!matchFolder) return false;
+    if (!q) return true;
+    const title = String(item.title || item.filename || item.slug || '').toLowerCase();
+    const bpm = String(item.bpm || '').toLowerCase();
+    return title.includes(q) || itemFolder.toLowerCase().includes(q) || bpm.includes(q);
+  });
+
+  if (el.songLibBreadcrumb) {
+    el.songLibBreadcrumb.textContent = q
+      ? `跨目录搜索 “${state.libSearch.trim()}”`
+      : (selFolder ? selFolder.split('/').join(' / ') : '全部歌曲');
+  }
+  if (el.songLibCount) {
+    el.songLibCount.textContent = `${filtered.length} 首`;
+  }
+
+  el.songLibList.innerHTML = '';
+  if (filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'lib-empty-state';
+    empty.textContent = q
+      ? '没有匹配搜索条件的歌曲'
+      : '当前目录暂无歌曲，可点击「+ 导入到此目录」';
+    el.songLibList.appendChild(empty);
+    return;
+  }
+
+  for (const item of filtered) {
+    const itemFolder = safeFolderPath(item.folder);
+    const isActive = item.slug === state.currentSlug && itemFolder === safeFolderPath(state.currentFolder);
+
+    const row = document.createElement('div');
+    row.className = `lib-song-row${isActive ? ' active' : ''}${item.valid ? '' : ' invalid'}`;
+
+    const main = document.createElement('div');
+    main.className = 'lib-song-main';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'lib-song-title';
+    titleEl.textContent = item.valid ? (item.title || item.slug) : `[异常] ${item.filename || item.slug}`;
+    titleEl.title = titleEl.textContent;
+    const pathEl = document.createElement('div');
+    pathEl.className = 'lib-song-path';
+    pathEl.textContent = itemFolder ? itemFolder.split('/').join(' / ') : '根目录';
+    main.append(titleEl, pathEl);
+
+    const meta = document.createElement('div');
+    meta.className = 'lib-song-meta';
+    if (item.valid) {
+      const bpmBadge = document.createElement('span');
+      bpmBadge.className = 'lib-badge';
+      bpmBadge.textContent = `${item.bpm}`;
+      const stemBadge = document.createElement('span');
+      stemBadge.className = 'lib-badge';
+      stemBadge.textContent = item.hasStems ? `${item.stemCount} 轨` : '合成器';
+      meta.append(bpmBadge, stemBadge);
+    } else {
+      const errBadge = document.createElement('span');
+      errBadge.className = 'lib-badge lib-badge-err';
+      errBadge.textContent = '配置错误';
+      errBadge.title = Array.isArray(item.errors) ? item.errors.join('；') : '';
+      meta.appendChild(errBadge);
+    }
+
+    const moveTargets = [];
+    if (itemFolder !== '') {
+      moveTargets.push({ value: '', label: '根目录 (songs/)' });
+    }
+    for (const f of state.foldersList) {
+      if (f === itemFolder) continue;
+      moveTargets.push({ value: f, label: f });
+    }
+    if (moveTargets.length > 0) {
+      const moveSel = document.createElement('select');
+      moveSel.className = 'lib-move-select';
+      moveSel.title = '移动到其他目录';
+      moveSel.setAttribute('aria-label', `移动 ${item.title || item.slug} 到目录`);
+      const placeholder = document.createElement('option');
+      placeholder.value = '__noop__';
+      placeholder.textContent = '移动…';
+      moveSel.appendChild(placeholder);
+      for (const t of moveTargets) {
+        const opt = document.createElement('option');
+        opt.value = t.value;
+        opt.textContent = t.label;
+        moveSel.appendChild(opt);
+      }
+      moveSel.addEventListener('click', (e) => e.stopPropagation());
+      moveSel.addEventListener('change', (e) => {
+        e.stopPropagation();
+        const val = moveSel.value;
+        if (val === '__noop__') return;
+        moveSel.value = '__noop__';
+        handleMoveSongFolder(item, val);
+      });
+      meta.appendChild(moveSel);
+    }
+
+    row.append(main, meta);
+    row.addEventListener('click', () => {
+      handleSelectSongFromLibrary(item.slug, itemFolder);
+    });
+    el.songLibList.appendChild(row);
+  }
+}
+
+// ── Folder Create / Rename Modal (Zero window.prompt) ──────────────────────
+
+const folderModalState = {
+  mode: 'create', // 'create' | 'rename'
+  basePath: ''
+};
+
+function validateFolderInput(rawPath) {
+  const raw = String(rawPath ?? '');
+  if (!raw.trim()) return { ok: false, error: '请输入目录名称' };
+  const normalized = normalizeFolderPath(raw);
+  if (normalized === null || !isValidFolderPath(raw)) {
+    return {
+      ok: false,
+      error: `非法目录路径：不能为空，最多 ${MAX_FOLDER_DEPTH} 层、总长 ≤ ${MAX_FOLDER_LENGTH} 字符，且不能包含 ..、隐藏段、.json 后缀、\\ 或特殊字符`
+    };
+  }
+  if (normalized === '') return { ok: false, error: '请输入目录名称' };
+  return { ok: true, path: normalized };
+}
+
+function computeFolderModalTargetPath() {
+  const raw = String(el.folderModalInput?.value || '');
+  if (!raw.trim()) return '';
+  if (folderModalState.mode === 'create') {
+    return folderModalState.basePath ? `${folderModalState.basePath}/${raw.trim()}` : raw;
+  }
+  // rename mode: plain name renames basename inside parent; path containing / sets full relative path
+  if (raw.includes('/')) return raw;
+  const idx = folderModalState.basePath.lastIndexOf('/');
+  const parent = idx > 0 ? folderModalState.basePath.slice(0, idx) : '';
+  return parent ? `${parent}/${raw.trim()}` : raw;
+}
+
+function syncFolderModalPreview() {
+  const target = computeFolderModalTargetPath();
+  if (!target) {
+    if (el.folderModalPreview) el.folderModalPreview.textContent = 'songs/...';
+    if (el.folderModalError) {
+      el.folderModalError.textContent = '';
+      el.folderModalError.classList.add('hidden');
+    }
+    if (el.btnFolderModalConfirm) el.btnFolderModalConfirm.disabled = false;
+    return;
+  }
+  const check = validateFolderInput(target);
+  if (check.ok) {
+    if (el.folderModalPreview) el.folderModalPreview.textContent = `songs/${check.path}`;
+    if (el.folderModalError) {
+      el.folderModalError.textContent = '';
+      el.folderModalError.classList.add('hidden');
+    }
+    if (el.btnFolderModalConfirm) el.btnFolderModalConfirm.disabled = false;
+  } else {
+    if (el.folderModalPreview) el.folderModalPreview.textContent = '路径无效';
+    if (el.folderModalError) {
+      el.folderModalError.textContent = check.error;
+      el.folderModalError.classList.remove('hidden');
+    }
+    if (el.btnFolderModalConfirm) el.btnFolderModalConfirm.disabled = true;
+  }
+}
+
+function openFolderModal(mode) {
+  if (!el.folderModal) return;
+  if (mode === 'rename' && !state.libSelectedFolder) {
+    showBanner('根目录不可重命名，请先选择一个子目录', 'warn', 2600);
+    return;
+  }
+  folderModalState.mode = mode;
+  folderModalState.basePath = safeFolderPath(state.libSelectedFolder);
+  el.folderModalError?.classList.add('hidden');
+  if (el.folderModalError) el.folderModalError.textContent = '';
+
+  if (mode === 'create') {
+    if (el.folderModalTitle) el.folderModalTitle.textContent = '新建子目录';
+    if (el.folderModalContext) {
+      el.folderModalContext.textContent = folderModalState.basePath
+        ? `父目录：songs/${folderModalState.basePath}`
+        : '父目录：根目录 (songs/)';
+    }
+    if (el.folderModalLabel) el.folderModalLabel.textContent = '新目录名（可用 / 一次创建多级目录）';
+    if (el.btnFolderModalConfirm) el.btnFolderModalConfirm.textContent = '创建';
+    if (el.folderModalInput) {
+      el.folderModalInput.value = '';
+      el.folderModalInput.placeholder = '例如：翻唱 / 2026 精选';
+    }
+  } else {
+    const baseName = folderModalState.basePath.split('/').pop() || folderModalState.basePath;
+    if (el.folderModalTitle) el.folderModalTitle.textContent = '重命名目录';
+    if (el.folderModalContext) el.folderModalContext.textContent = `原路径：songs/${folderModalState.basePath}`;
+    if (el.folderModalLabel) el.folderModalLabel.textContent = '新目录名称（或输入含 / 的新相对路径）';
+    if (el.btnFolderModalConfirm) el.btnFolderModalConfirm.textContent = '保存重命名';
+    if (el.folderModalInput) {
+      el.folderModalInput.value = baseName;
+      el.folderModalInput.placeholder = baseName;
+    }
+  }
+  syncFolderModalPreview();
+  el.folderModal.classList.remove('hidden');
+  setTimeout(() => {
+    el.folderModalInput?.focus();
+    el.folderModalInput?.select();
+  }, 20);
+}
+
+function closeFolderModal() {
+  el.folderModal?.classList.add('hidden');
+}
+
+async function handleFolderModalSubmit(e) {
+  e.preventDefault();
+  const targetRaw = computeFolderModalTargetPath();
+  const check = validateFolderInput(targetRaw);
+  if (!check.ok) {
+    if (el.folderModalError) {
+      el.folderModalError.textContent = check.error;
+      el.folderModalError.classList.remove('hidden');
+    }
+    el.folderModalInput?.focus();
+    return;
+  }
+  const targetPath = check.path;
+  if (el.btnFolderModalConfirm) el.btnFolderModalConfirm.disabled = true;
+  try {
+    if (folderModalState.mode === 'create') {
+      const res = await fetch('/api/folders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: targetPath })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `创建目录失败 (${res.status})`);
+      const created = safeFolderPath(data.path || targetPath);
+      state.foldersList = normalizeFoldersFromCatalog(data.folders || [...state.foldersList, created], state.songsList);
+      expandFolderAncestors(created);
+      state.libSelectedFolder = created;
+      syncImportFolderSelect();
+      renderSongLibraryTree();
+      renderSongLibraryList();
+      closeFolderModal();
+      showBanner(`已创建目录：songs/${created}`, 'info', 2800);
+    } else {
+      const fromPath = folderModalState.basePath;
+      if (targetPath === fromPath) {
+        closeFolderModal();
+        return;
+      }
+      const res = await fetch('/api/folders/rename', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: fromPath, to: targetPath })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `重命名失败 (${res.status})`);
+      const nextTo = safeFolderPath(data.to || targetPath);
+
+      const remapPrefix = (p) => {
+        const clean = safeFolderPath(p);
+        if (clean === fromPath) return nextTo;
+        if (clean.startsWith(`${fromPath}/`)) return `${nextTo}${clean.slice(fromPath.length)}`;
+        return clean;
+      };
+      state.currentFolder = remapPrefix(state.currentFolder);
+      state.libSelectedFolder = remapPrefix(state.libSelectedFolder);
+      const nextExpanded = new Set();
+      for (const f of state.expandedFolders) nextExpanded.add(remapPrefix(f));
+      state.expandedFolders = nextExpanded;
+      expandFolderAncestors(nextTo);
+
+      if (Array.isArray(data.songs) && Array.isArray(data.folders)) {
+        applyCatalogPayload(data);
+      } else {
+        await fetchSongsList();
+      }
+      if (state.currentSlug && el.jsonPathLabel) {
+        el.jsonPathLabel.textContent = formatSongRelPath(state.currentSlug, state.currentFolder);
+      }
+      syncSongPickerHeader();
+      renderSongLibraryTree();
+      renderSongLibraryList();
+      closeFolderModal();
+      showBanner(`已将目录重命名为：songs/${nextTo}`, 'info', 2800);
+    }
+  } catch (err) {
+    if (el.folderModalError) {
+      el.folderModalError.textContent = err.message;
+      el.folderModalError.classList.remove('hidden');
+    }
+  } finally {
+    if (el.btnFolderModalConfirm) el.btnFolderModalConfirm.disabled = false;
+  }
 }
 
 function renderAll() {
@@ -2428,26 +3129,51 @@ function handleAutoAddSubmit(e) {
   showBanner(`已新增自动化轨: ${displayLabel} · ${meta.label}`, 'info');
 }
 
-function saveAsSlugExists(slug) {
+function findSongBySlug(slug) {
   const target = String(slug || '').trim().toLowerCase();
-  if (!target) return false;
-  return state.songsList.some((item) => String(item?.slug || '').toLowerCase() === target);
+  if (!target) return null;
+  return state.songsList.find((item) => String(item?.slug || '').toLowerCase() === target) || null;
+}
+
+function saveAsSlugExists(slug) {
+  return Boolean(findSongBySlug(slug));
 }
 
 function updateSaveAsValidationUi({ resetConfirm = false } = {}) {
   const raw = el.saveAsSlug.value.trim();
   const valid = isValidSongSlug(raw);
   if (el.saveAsPreview) {
-    if (!raw) el.saveAsPreview.textContent = 'songs/...json';
+    if (!raw) el.saveAsPreview.textContent = state.currentFolder ? `songs/${state.currentFolder}/...json` : 'songs/...json';
     else if (!valid) el.saveAsPreview.textContent = '文件名不合法';
-    else el.saveAsPreview.textContent = `songs/${raw}.json`;
+    else el.saveAsPreview.textContent = formatSongRelPath(raw, state.currentFolder);
   }
-  const exists = valid && saveAsSlugExists(raw);
+  const existing = valid ? findSongBySlug(raw) : null;
+  const exists = Boolean(existing);
+  const existingFolder = existing ? safeFolderPath(existing.folder) : '';
+  const inOtherFolder = exists && existingFolder !== safeFolderPath(state.currentFolder);
+  const checkLabel = el.saveAsOverwriteCheck?.closest('label.modal-confirm-check');
   if (el.saveAsOverwriteWrap) {
     el.saveAsOverwriteWrap.classList.toggle('hidden', !exists);
   }
-  if (el.saveAsOverwriteCheck && (!exists || resetConfirm)) {
-    el.saveAsOverwriteCheck.checked = false;
+  if (el.saveAsOverwriteText && exists) {
+    if (inOtherFolder) {
+      const folderLabel = existingFolder ? `目录「${existingFolder}」` : '根目录';
+      el.saveAsOverwriteText.textContent = `⚠ 同名 ID 已存在于${folderLabel}，请更换 ID 或先移动原曲`;
+    } else {
+      el.saveAsOverwriteText.textContent = '⚠ 同名歌曲已存在于当前目录，继续将覆盖原文件';
+    }
+  }
+  if (checkLabel) {
+    checkLabel.classList.toggle('hidden', inOtherFolder);
+  }
+  if (el.saveAsOverwriteCheck) {
+    el.saveAsOverwriteCheck.disabled = inOtherFolder;
+    if (!exists || inOtherFolder || resetConfirm) {
+      el.saveAsOverwriteCheck.checked = false;
+    }
+  }
+  if (el.btnSaveAsConfirm) {
+    el.btnSaveAsConfirm.disabled = inOtherFolder;
   }
 }
 
@@ -2482,21 +3208,37 @@ async function handleSaveAsSubmit(e) {
     el.saveAsSlug.focus();
     return;
   }
-  if (saveAsSlugExists(rawSlug) && !el.saveAsOverwriteCheck?.checked) {
-    el.saveAsOverwriteWrap?.classList.remove('hidden');
-    el.saveAsError.textContent = '同名歌曲已存在，请先勾选「我已知晓，确认覆盖原文件」再继续保存';
-    el.saveAsError.classList.remove('hidden');
-    el.saveAsOverwriteCheck?.focus();
-    return;
+  const existingSlugItem = findSongBySlug(rawSlug);
+  if (existingSlugItem) {
+    const existingFolder = safeFolderPath(existingSlugItem.folder);
+    const inOtherFolder = existingFolder !== safeFolderPath(state.currentFolder);
+    const folderLabel = existingFolder ? `目录「${existingFolder}」` : '根目录';
+    if (inOtherFolder) {
+      updateSaveAsValidationUi({ resetConfirm: true });
+      el.saveAsError.textContent = `同名 ID 已存在于${folderLabel}，请更换 ID 或先移动原曲`;
+      el.saveAsError.classList.remove('hidden');
+      el.saveAsSlug.focus();
+      return;
+    }
+    if (!el.saveAsOverwriteCheck?.checked) {
+      el.saveAsOverwriteWrap?.classList.remove('hidden');
+      el.saveAsError.textContent = '同名歌曲已存在，请先勾选「我已知晓，确认覆盖原文件」再继续保存';
+      el.saveAsError.classList.remove('hidden');
+      el.saveAsOverwriteCheck?.focus();
+      return;
+    }
   }
   el.saveAsError.classList.add('hidden');
   const customTitle = el.saveAsTitle.value.trim() || null;
   const clonedSong = prepareSaveAsClone(state.song, rawSlug, customTitle);
-  const ok = await saveSong(rawSlug, clonedSong);
+  let saveErrorMsg = '';
+  const ok = await saveSong(rawSlug, clonedSong, state.currentFolder, {
+    onError: (msg) => { saveErrorMsg = msg; }
+  });
   if (ok) {
     el.saveAsModal.classList.add('hidden');
   } else {
-    el.saveAsError.textContent = '保存失败，请查看顶部错误提示';
+    el.saveAsError.textContent = saveErrorMsg || '保存失败，请查看顶部错误提示';
     el.saveAsError.classList.remove('hidden');
   }
 }
@@ -4218,7 +4960,7 @@ async function applyLrcFromModal() {
   const normalizedLrc = raw.includes('-->') ? formatLrc(parsed.lines, { ti: state.song?.title || '' }) : raw;
   const slug = state.currentSlug || sanitizeSlug(state.song?.title || 'track');
   try {
-    const res = await fetch(`/api/lyrics/${encodeURIComponent(slug)}`, {
+    const res = await fetch(`/api/lyrics/${encodeURIComponent(slug)}${buildFolderQuery(state.currentFolder)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'text/plain; charset=utf-8' },
       body: normalizedLrc
@@ -4282,7 +5024,14 @@ async function handleCompileWav() {
         ? '正在执行 96 kHz / 24-bit 母带润色、升采样与 FLAC 封装...'
         : '正在写入 exports/ 并封装 320k MP3...';
     const slug = state.currentSlug || sanitizeSlug(state.song.title);
-    const url = `/api/export/wav?slug=${encodeURIComponent(slug)}&mp3=1&quality=${encodeURIComponent(quality)}&peakDb=${compiled.stats.peakDb}&rmsDb=${compiled.stats.rmsDb}&durationSec=${compiled.durationSec}`;
+    const url = `/api/export/wav${buildFolderQuery(state.currentFolder, {
+      slug,
+      mp3: 1,
+      quality,
+      peakDb: compiled.stats.peakDb,
+      rmsDb: compiled.stats.rmsDb,
+      durationSec: compiled.durationSec
+    })}`;
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream' },
@@ -4358,7 +5107,7 @@ async function handleExportMidi() {
     return;
   }
   const slug = state.currentSlug || sanitizeSlug(state.song.title);
-  const res = await fetch(`/api/export/midi?slug=${encodeURIComponent(slug)}`, {
+  const res = await fetch(`/api/export/midi${buildFolderQuery(state.currentFolder, { slug })}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(state.song)
@@ -4445,10 +5194,12 @@ function setImportError(msg) {
 
 function updateImportSlugPreview() {
   if (!el.importSlugPreview) return;
+  const folder = safeFolderPath(el.importFolderSelect?.value);
+  const prefix = folder ? `songs/${folder}` : 'songs';
   const rawSlug = (el.importSlugInput?.value || '').trim();
   if (rawSlug) {
     if (isValidSongSlug(rawSlug)) {
-      el.importSlugPreview.textContent = `songs/${rawSlug}.json`;
+      el.importSlugPreview.textContent = `${prefix}/${rawSlug}.json`;
       el.importSlugPreview.style.color = '';
     } else {
       el.importSlugPreview.textContent = 'Slug 须以英文/数字/下划线开头，仅含 ASCII 字母、数字、-、_';
@@ -4459,10 +5210,10 @@ function updateImportSlugPreview() {
   const titleVal = (el.importTitleInput?.value || '').trim();
   const ascii = sanitizeSlug(titleVal);
   if (ascii && ascii !== 'untitled' && isValidSongSlug(ascii)) {
-    el.importSlugPreview.textContent = `自动：songs/${ascii}.json（冲突自动加序号）`;
+    el.importSlugPreview.textContent = `自动：${prefix}/${ascii}.json（冲突自动加序号）`;
     el.importSlugPreview.style.color = '';
   } else {
-    el.importSlugPreview.textContent = '自动生成：songs/import-YYYYMMDD-xxxx.json';
+    el.importSlugPreview.textContent = `自动生成：${prefix}/import-YYYYMMDD-xxxx.json`;
     el.importSlugPreview.style.color = '';
   }
 }
@@ -4809,14 +5560,17 @@ async function copyDemucsCommand() {
   }
 }
 
-function openImportModal() {
+function openImportModal(preselectFolder = null) {
   if (!el.importAudioModal) return;
   closeFileMenu();
+  closeExportMenu();
+  closeSongLibrary();
   if (state.topbarMoreOpen) {
     state.topbarMoreOpen = false;
     syncTopbarMoreUi();
   }
   importState.runInBg = false;
+  syncImportFolderSelect(preselectFolder !== null ? preselectFolder : state.currentFolder);
   el.importAudioModal.classList.remove('hidden');
 
   if (isImportBusy()) {
@@ -4989,10 +5743,11 @@ function startImportPolling(jobId) {
           ? result.warnings
           : (Array.isArray(data.warnings) ? data.warnings : []);
         const targetSlug = result.slug || data.slug;
+        const targetFolder = safeFolderPath(result.folder ?? data.folder);
         const displayTitle = result.title || data.title || targetSlug;
         try {
           await fetchSongsList();
-          if (targetSlug) await loadSong(targetSlug);
+          if (targetSlug) await loadSong(targetSlug, targetFolder);
         } catch (loadErr) {
           showBanner(`歌曲已导入，但自动加载失败：${loadErr.message}`, 'warn', 7000);
         }
@@ -5115,7 +5870,8 @@ async function handleImportSubmit(e) {
       title,
       bpm,
       format,
-      overwrite
+      overwrite,
+      folder: safeFolderPath(el.importFolderSelect?.value)
     };
     if (customSlug) payload.slug = customSlug;
     if (importState.mode === 'stems') {
@@ -5202,8 +5958,10 @@ async function handleCancelImportJob() {
 
 // ── Event Bindings ─────────────────────────────────────────────────────────
 
-el.songSelect.addEventListener('change', async () => {
-  const nextSlug = el.songSelect.value;
+el.songSelect?.addEventListener('change', async () => {
+  const opt = el.songSelect.selectedOptions?.[0];
+  const nextSlug = opt?.dataset?.slug || el.songSelect.value;
+  const nextFolder = safeFolderPath(opt?.dataset?.folder);
   if (state.dirty) {
     const ok = await openConfirmModal({
       title: '切换歌曲确认',
@@ -5213,13 +5971,50 @@ el.songSelect.addEventListener('change', async () => {
       danger: true
     });
     if (!ok) {
-      el.songSelect.value = state.currentSlug;
+      el.songSelect.value = getSongCompatId(state.currentSlug, state.currentFolder);
       syncSongSelectTitle();
       return;
     }
   }
   syncSongSelectTitle();
-  loadSong(nextSlug);
+  loadSong(nextSlug, nextFolder);
+});
+
+el.btnSongPicker?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (state.libraryOpen) closeSongLibrary();
+  else openSongLibrary();
+});
+
+el.btnCloseSongLibrary?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  closeSongLibrary();
+});
+
+el.songLibraryBackdrop?.addEventListener('click', () => {
+  closeSongLibrary();
+});
+
+el.songLibSearch?.addEventListener('input', () => {
+  state.libSearch = el.songLibSearch.value || '';
+  renderSongLibraryList();
+});
+
+el.btnFolderNew?.addEventListener('click', () => openFolderModal('create'));
+el.btnFolderRename?.addEventListener('click', () => openFolderModal('rename'));
+el.btnLibImportHere?.addEventListener('click', () => {
+  const targetFolder = state.libSelectedFolder || '';
+  openImportModal(targetFolder);
+});
+
+el.folderModalInput?.addEventListener('input', () => {
+  syncFolderModalPreview();
+});
+el.folderModalForm?.addEventListener('submit', handleFolderModalSubmit);
+el.btnCloseFolderModal?.addEventListener('click', closeFolderModal);
+el.btnFolderModalCancel?.addEventListener('click', closeFolderModal);
+el.folderModal?.addEventListener('click', (e) => {
+  if (e.target === el.folderModal) closeFolderModal();
 });
 
 el.btnPlay.addEventListener('click', () => {
@@ -5274,9 +6069,11 @@ el.proStageTabs.addEventListener('click', (e) => {
   syncLayoutUi();
 });
 
-// Strictly mutually exclusive 3-tab right drawer buttons
+// Strictly mutually exclusive topbar popovers
 el.btnFileMenu?.addEventListener('click', (e) => {
   e.stopPropagation();
+  closeExportMenu();
+  closeSongLibrary();
   fileMenuOpen = !fileMenuOpen;
   syncFileMenuUi();
 });
@@ -5285,7 +6082,39 @@ el.fileMenuPopover?.addEventListener('click', (e) => {
   if (e.target.closest('button')) closeFileMenu();
 });
 
+el.btnExportMenu?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  closeFileMenu();
+  closeSongLibrary();
+  exportMenuOpen = !exportMenuOpen;
+  syncExportMenuUi();
+});
+
+el.topbar?.addEventListener('click', (e) => {
+  const qBtn = e.target.closest('[data-export-quality]');
+  if (!qBtn) return;
+  const q = qBtn.dataset.exportQuality;
+  if (el.qualitySelect && ['standard', 'hires', 'master192'].includes(q)) {
+    el.qualitySelect.value = q;
+  }
+  closeExportMenu();
+  if (state.topbarMoreOpen) {
+    state.topbarMoreOpen = false;
+    syncTopbarMoreUi();
+  }
+  handleCompileWav();
+});
+
+el.btnMidi?.addEventListener('click', () => {
+  closeExportMenu();
+  if (state.topbarMoreOpen) {
+    state.topbarMoreOpen = false;
+    syncTopbarMoreUi();
+  }
+});
+
 el.btnTopbarMore?.addEventListener('click', () => {
+  closeSongLibrary();
   state.topbarMoreOpen = !state.topbarMoreOpen;
   syncTopbarMoreUi();
 });
@@ -5304,6 +6133,12 @@ mobileMq?.addEventListener?.('change', () => syncTopbarMoreUi());
 document.addEventListener('pointerdown', (e) => {
   if (fileMenuOpen && !el.fileMenuWrap?.contains(e.target)) {
     closeFileMenu();
+  }
+  if (exportMenuOpen && !el.exportMenuWrap?.contains(e.target)) {
+    closeExportMenu();
+  }
+  if (state.libraryOpen && !el.songPickerWrap?.contains(e.target) && !el.folderModal?.contains(e.target)) {
+    closeSongLibrary();
   }
   if (state.topbarMoreOpen && !el.topbar?.contains(e.target)) {
     state.topbarMoreOpen = false;
@@ -5348,12 +6183,11 @@ el.btnMasterBypass?.addEventListener('click', () => {
 
 el.btnWebMidi?.addEventListener('click', handleConnectWebMidi);
 
-el.btnImportAudio?.addEventListener('click', openImportModal);
-el.btnImportAudioInline?.addEventListener('click', openImportModal);
+el.btnImportAudio?.addEventListener('click', () => openImportModal(state.currentFolder));
 el.btnCloseImportModal?.addEventListener('click', closeImportModal);
 el.btnImportCancel?.addEventListener('click', closeImportModal);
 el.btnImportRunBg?.addEventListener('click', closeImportModal);
-el.btnImportBgOpen?.addEventListener('click', openImportModal);
+el.btnImportBgOpen?.addEventListener('click', () => openImportModal());
 el.btnImportBgCancel?.addEventListener('click', handleCancelImportJob);
 el.btnImportCancelJob?.addEventListener('click', handleCancelImportJob);
 el.btnImportCopyCmd?.addEventListener('click', copyDemucsCommand);
@@ -5390,6 +6224,7 @@ el.importAudioFileInput?.addEventListener('change', (e) => {
   if (e.target.files?.length) applyImportFiles(e.target.files);
   e.target.value = '';
 });
+el.importFolderSelect?.addEventListener('change', updateImportSlugPreview);
 el.importTitleInput?.addEventListener('input', updateImportSlugPreview);
 el.importSlugInput?.addEventListener('input', () => {
   el.importOverwriteWrap?.classList.add('hidden');
@@ -5397,8 +6232,7 @@ el.importSlugInput?.addEventListener('input', () => {
   updateImportSlugPreview();
 });
 
-el.btnImportLrc.addEventListener('click', openLrcModal);
-el.btnEditLrcInline.addEventListener('click', openLrcModal);
+el.btnEditLrcInline?.addEventListener('click', openLrcModal);
 el.btnCloseLrcModal.addEventListener('click', () => el.lrcModal.classList.add('hidden'));
 el.btnLrcCancel.addEventListener('click', () => el.lrcModal.classList.add('hidden'));
 el.btnLrcApply.addEventListener('click', applyLrcFromModal);
@@ -5444,8 +6278,9 @@ el.btnReload.addEventListener('click', async () => {
     if (!ok) return;
   }
   player.stop(true);
-  loadSong(state.currentSlug);
-  showBanner('已从磁盘重新加载配置文件', 'info');
+  await fetchSongsList();
+  await loadSong(state.currentSlug, state.currentFolder);
+  showBanner('已重新扫描目录并从磁盘重载当前工程', 'info');
 });
 
 el.btnSave.addEventListener('click', () => saveSong());
@@ -5620,6 +6455,17 @@ window.addEventListener('keydown', (e) => {
     if (fileMenuOpen) {
       closeFileMenu();
     }
+    if (exportMenuOpen) {
+      closeExportMenu();
+    }
+    if (el.folderModal && !el.folderModal.classList.contains('hidden')) {
+      closeFolderModal();
+      return;
+    }
+    if (state.libraryOpen) {
+      closeSongLibrary();
+      return;
+    }
     if (state.topbarMoreOpen) {
       state.topbarMoreOpen = false;
       syncTopbarMoreUi();
@@ -5679,7 +6525,7 @@ async function init() {
   try {
     await fetchSongsList();
     if (state.songsList.length > 0) {
-      await loadSong(state.songsList[0].slug);
+      await loadSong(state.songsList[0].slug, state.songsList[0].folder || '');
     } else {
       showBanner('songs/ 目录下暂无歌曲配置文件', 'error', 0);
     }

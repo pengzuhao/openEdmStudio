@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readSongJson } from './helpers/find-song.mjs';
 
 import {
   validateSong,
@@ -23,8 +23,7 @@ import {
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 async function loadSong(slug) {
-  const raw = await fs.readFile(path.join(ROOT, 'songs', `${slug}.json`), 'utf8');
-  return JSON.parse(raw);
+  return readSongJson(path.join(ROOT, 'songs'), slug);
 }
 
 test('chord progressions produce valid transposed chords and pass validateSong', async () => {

@@ -19,13 +19,13 @@ import {
 import { encodeWavFromChannels, analyzeAudioStats } from '../lib/wav.mjs';
 import { exportSongToMidi } from '../lib/midi.mjs';
 import { createStudioServer } from '../server.mjs';
+import { findSongEntry, readSongJson } from './helpers/find-song.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
 async function loadBundledSong() {
-  const raw = await fs.readFile(path.join(ROOT, 'songs', 'neon-protocol.json'), 'utf8');
-  return JSON.parse(raw);
+  return readSongJson(path.join(ROOT, 'songs'), 'neon-protocol');
 }
 
 test('music theory helpers convert notes and frequencies accurately', () => {
@@ -153,6 +153,9 @@ test('validateSong rejects invalid EQ, sidechainCurve, and malformed automation 
 });
 
 test('Studio HTTP API handles valid queries, rejects invalid configs, and blocks traversal', async () => {
+  const neonEntry = await findSongEntry(path.join(ROOT, 'songs'), 'neon-protocol');
+  const expectedId = neonEntry.folder ? `${neonEntry.folder}/neon-protocol` : 'neon-protocol';
+  const folderQuery = neonEntry.folder ? `?folder=${encodeURIComponent(neonEntry.folder)}` : '';
   const server = createStudioServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
@@ -163,10 +166,10 @@ test('Studio HTTP API handles valid queries, rejects invalid configs, and blocks
     const listRes = await fetch(`${base}/api/songs`);
     assert.equal(listRes.status, 200);
     const listData = await listRes.json();
-    assert.ok(listData.songs.some((s) => s.slug === 'neon-protocol' && s.valid));
+    assert.ok(listData.songs.some((s) => s.slug === 'neon-protocol' && s.id === expectedId && s.valid));
 
     // 2. Fetch single song
-    const getRes = await fetch(`${base}/api/songs/neon-protocol`);
+    const getRes = await fetch(`${base}/api/songs/neon-protocol${folderQuery}`);
     assert.equal(getRes.status, 200);
     const getData = await getRes.json();
     assert.equal(getData.song.bpm, 126);

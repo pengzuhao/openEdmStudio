@@ -8,9 +8,11 @@ import { parseLrc, formatLrc, getActiveLyricIndex, joinLyricTokens } from '../li
 import { encodeWavFromChannels, encodeWav24FromChannels } from '../lib/wav.mjs';
 import { validateSong, isValidSongSlug, songHasEffectiveNotes, evaluateAutomation } from '../lib/schema.mjs';
 import { createStudioServer } from '../server.mjs';
+import { readSongJson } from './helpers/find-song.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
+const SONGS_DIR = path.join(ROOT, 'songs');
 
 test('parseLrc supports standard LRC, Enhanced word-level LRC, and SRT', () => {
   const enhanced = `[ti:Touch The Horizon]
@@ -57,7 +59,7 @@ test('encodeWav24FromChannels emits valid 24-bit stereo PCM WAV header and bytes
 });
 
 test('validateSong accepts valid audioTracks & lyrics and rejects malformed audioTracks', async () => {
-  const base = JSON.parse(await fs.readFile(path.join(ROOT, 'songs/neon-protocol.json'), 'utf8'));
+  const base = await readSongJson(SONGS_DIR, 'neon-protocol');
   const good = structuredClone(base);
   good.audioTracks = [
     { id: 'vocals', label: 'Lead Vocal', src: '/stems/demo/vocals.flac', gain: 0.95, sidechainCurve: 'pump', eq: { lowCut: 120, high: 2 } }
@@ -160,7 +162,7 @@ test('PUT /api/lyrics/:slug overwrites configured /stems/<custom_dir>/lyrics.lrc
   const orphanDir = path.join(ROOT, 'stems', slug);
 
   try {
-    const baseSong = JSON.parse(await fs.readFile(path.join(ROOT, 'songs/neon-protocol.json'), 'utf8'));
+    const baseSong = await readSongJson(SONGS_DIR, 'neon-protocol');
     baseSong.lyrics = { src: `/stems/${customDir}/lyrics.lrc`, offsetSec: 0 };
     await fs.writeFile(songPath, JSON.stringify(baseSong, null, 2), 'utf8');
 
@@ -198,7 +200,7 @@ test('server returns HTTP 400 on malformed URL encoding and POST /api/export/mid
     assert.equal(badEncJson.error, 'Invalid URL encoding');
 
     // 2. MIDI export for neon-protocol (has arrangement tracks) => hasNotes: true
-    const neonSong = JSON.parse(await fs.readFile(path.join(ROOT, 'songs/neon-protocol.json'), 'utf8'));
+    const neonSong = await readSongJson(SONGS_DIR, 'neon-protocol');
     const fullRes = await fetch(`${base}/api/export/midi?slug=${slugFull}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -210,7 +212,7 @@ test('server returns HTTP 400 on malformed URL encoding and POST /api/export/mid
     assert.ok(fullData.midiBytes > 1000);
 
     // 3. MIDI export for stem-only song (empty tracks in arrangement) => hasNotes: false
-    const stemSong = JSON.parse(await fs.readFile(path.join(ROOT, 'songs/08-qing-shan-bu-yu.json'), 'utf8'));
+    const stemSong = await readSongJson(SONGS_DIR, '08-qing-shan-bu-yu');
     const emptyRes = await fetch(`${base}/api/export/midi?slug=${slugEmpty}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -240,10 +242,10 @@ test('isValidSongSlug strictly validates slugs and PUT /api/songs/:slug rejects 
   const { port } = server.address();
   const base = `http://127.0.0.1:${port}`;
   const songsDir = path.join(ROOT, 'songs');
-  const beforeFiles = (await fs.readdir(songsDir)).sort();
-  const sampleSong = JSON.parse(await fs.readFile(path.join(songsDir, 'neon-protocol.json'), 'utf8'));
 
   try {
+    const beforeFiles = (await fs.readdir(songsDir)).sort();
+    const sampleSong = await readSongJson(songsDir, 'neon-protocol');
     for (const badEncoded of ['bad%2Fslug', '!!!', 'BAD%20SLUG', '..%2Fx']) {
       const res = await fetch(`${base}/api/songs/${badEncoded}`, {
         method: 'PUT',
@@ -262,7 +264,7 @@ test('isValidSongSlug strictly validates slugs and PUT /api/songs/:slug rejects 
 });
 
 test('automation scope isolates same-name drums/bass audio vs synth lanes in validateSong and evaluateAutomation', async () => {
-  const base = JSON.parse(await fs.readFile(path.join(ROOT, 'songs/neon-protocol.json'), 'utf8'));
+  const base = await readSongJson(SONGS_DIR, 'neon-protocol');
   const scoped = structuredClone(base);
   scoped.audioTracks = [
     { id: 'drums', label: 'Drums Stem', src: '/stems/demo/drums.flac', gain: 0.9 },
@@ -319,9 +321,9 @@ test('PUT /api/lyrics/:slug rejects invalid slugs with HTTP 400 without creating
   const { port } = server.address();
   const base = `http://127.0.0.1:${port}`;
   const stemsDir = path.join(ROOT, 'stems');
-  const beforeEntries = (await fs.readdir(stemsDir)).sort();
 
   try {
+    const beforeEntries = (await fs.readdir(stemsDir)).sort();
     for (const badEncoded of ['bad%2Fslug', '!!!']) {
       const res = await fetch(`${base}/api/lyrics/${badEncoded}`, {
         method: 'PUT',
@@ -340,7 +342,7 @@ test('PUT /api/lyrics/:slug rejects invalid slugs with HTTP 400 without creating
 });
 
 test('songHasEffectiveNotes and POST /api/export/midi return false for songs referencing all-null patterns', async () => {
-  const baseSong = JSON.parse(await fs.readFile(path.join(ROOT, 'songs/neon-protocol.json'), 'utf8'));
+  const baseSong = await readSongJson(SONGS_DIR, 'neon-protocol');
   assert.equal(songHasEffectiveNotes(baseSong), true);
 
   const nullSong = structuredClone(baseSong);
@@ -413,7 +415,7 @@ test('safeResolveReal blocks symlink escape on /stems/* and PUT /api/lyrics/:slu
     assert.equal(res.status, 404);
 
     // 2. PUT /api/lyrics/:slug blocks overwriting symlink escaping STEMS_DIR
-    const baseSong = JSON.parse(await fs.readFile(path.join(ROOT, 'songs/neon-protocol.json'), 'utf8'));
+    const baseSong = await readSongJson(SONGS_DIR, 'neon-protocol');
     baseSong.lyrics = { src: `/stems/${slug}/escape.lrc`, offsetSec: 0 };
     await fs.writeFile(songPath, JSON.stringify(baseSong, null, 2), 'utf8');
 
@@ -444,7 +446,7 @@ test('POST /api/export/wav degrades gracefully to WAV when OPENEDM_DISABLE_FFMPE
   const exportsDir = path.join(ROOT, 'exports');
 
   try {
-    const baseSong = JSON.parse(await fs.readFile(path.join(ROOT, 'songs/neon-protocol.json'), 'utf8'));
+    const baseSong = await readSongJson(SONGS_DIR, 'neon-protocol');
     baseSong.title = 'Degrade Test Track';
     const putRes = await fetch(`${base}/api/songs/${slug}`, {
       method: 'PUT',
@@ -617,7 +619,7 @@ test('PUT /api/lyrics/:slug rejects syntactic traversal /stems/../../evil.lrc wi
     const beforeStems = (await fs.readdir(stemsDir)).sort();
     const evilExistedBefore = await fs.access(evilPath).then(() => true, () => false);
 
-    const baseSong = JSON.parse(await fs.readFile(path.join(ROOT, 'songs/neon-protocol.json'), 'utf8'));
+    const baseSong = await readSongJson(SONGS_DIR, 'neon-protocol');
     baseSong.lyrics = { src: '/stems/../../evil.lrc', offsetSec: 0 };
     await fs.writeFile(songPath, JSON.stringify(baseSong, null, 2), 'utf8');
 

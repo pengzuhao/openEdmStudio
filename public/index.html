@@ -13,8 +13,52 @@
     <header class="topbar" id="topbar">
       <div class="topbar-group brand-group">
         <div class="brand-mark">OPEN<span class="brand-sub">EDM</span></div>
-        <select id="song-select" class="select-input song-select" title="切换歌曲配置文件"></select>
-        <span id="dirty-badge" class="badge badge-dirty hidden">未保存</span>
+        <select id="song-select" class="select-input song-select hidden" aria-hidden="true" tabindex="-1"></select>
+        <div class="song-picker-wrap" id="song-picker-wrap">
+          <button type="button" id="btn-song-picker" class="btn song-picker-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="song-library-popover" title="切换曲库与多级目录">
+            <span class="song-picker-caret" aria-hidden="true">▾</span>
+            <span class="song-picker-text">
+              <span id="song-picker-folder" class="song-picker-folder hidden"></span>
+              <span id="song-picker-sep" class="song-picker-sep hidden">/</span>
+              <span id="song-picker-title" class="song-picker-title">加载曲库…</span>
+            </span>
+            <span id="song-picker-bpm" class="song-picker-bpm mono-val"></span>
+          </button>
+          <div id="song-library-popover" class="song-library-popover hidden" role="dialog" aria-label="多级目录曲库">
+            <div class="song-lib-shell">
+              <div class="song-lib-left">
+                <div class="song-lib-left-head">
+                  <span class="song-lib-pane-title">曲库目录</span>
+                  <div class="song-lib-dir-actions">
+                    <button type="button" id="btn-folder-new" class="btn btn-xs btn-ghost" title="在当前目录新建子目录">+ 子目录</button>
+                    <span id="folder-rename-wrap" class="btn-disabled-wrap" title="请先选中具体子目录">
+                      <button type="button" id="btn-folder-rename" class="btn btn-xs btn-ghost" title="重命名当前选中目录" disabled>重命名</button>
+                    </span>
+                  </div>
+                </div>
+                <div id="song-lib-tree" class="song-lib-tree" role="tree" aria-label="歌曲目录树"></div>
+                <div class="song-lib-left-foot">对应 <span class="mono-val">songs/</span> 子目录</div>
+              </div>
+              <div class="song-lib-right">
+                <div class="song-lib-toolbar">
+                  <input id="song-lib-search" type="search" class="text-input song-lib-search" placeholder="搜歌名 / 目录 / BPM" autocomplete="off" />
+                  <button type="button" id="btn-lib-import-here" class="btn btn-primary btn-compact" aria-label="导入到此目录">+ 导入<span class="lib-import-suffix">到此目录</span></button>
+                  <button type="button" id="btn-close-song-library" class="btn btn-ghost btn-compact song-lib-close-btn" aria-label="关闭曲库" title="关闭曲库 (Esc)">关闭</button>
+                </div>
+                <div class="song-lib-crumb-row">
+                  <span id="song-lib-breadcrumb" class="song-lib-breadcrumb">全部歌曲</span>
+                  <span id="song-lib-count" class="mono-muted">0 首</span>
+                </div>
+                <div id="song-lib-list" class="song-lib-list"></div>
+                <div class="song-lib-right-foot">
+                  <span>点击切歌 · 右侧下拉可移动目录</span>
+                  <span class="mono-val">Esc 关闭</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <span id="dirty-badge" class="badge badge-dirty hidden" aria-hidden="true">未保存</span>
         <button id="btn-play" class="btn btn-transport" title="播放 / 停止 (Space)">
           <span id="play-icon">▶</span> <span id="play-label">播放</span>
         </button>
@@ -56,53 +100,79 @@
         <canvas id="spectrum" width="112" height="28" class="spectrum-canvas" title="实时频谱"></canvas>
       </div>
 
-      <!-- Right: Workspace Tiers, History, File & Drawer Controls -->
+      <!-- Row 2: Tight Left Cluster + Breathing Space + Tight Right Cluster -->
       <div class="topbar-group action-group">
-        <div class="seg-tabs tier-tabs" id="tier-tabs" title="切换工作台模式：新手 / 标准 / 专家">
-          <button class="seg-tab" data-tier="beginner">新手 Jam</button>
-          <button class="seg-tab active" data-tier="standard">标准 Studio</button>
-          <button class="seg-tab" data-tier="pro">专家 Pro</button>
-        </div>
+        <div class="action-left">
+          <div class="seg-tabs tier-tabs" id="tier-tabs" title="切换工作台模式：新手 / 标准 / 专家">
+            <button class="seg-tab" data-tier="beginner">新手 Jam</button>
+            <button class="seg-tab active" data-tier="standard">标准 Studio</button>
+            <button class="seg-tab" data-tier="pro">专家 Pro</button>
+          </div>
 
-        <div class="seg-tabs mobile-secondary" title="撤销 / 重做 (⌘Z / ⇧⌘Z)">
-          <button id="btn-undo" class="seg-tab" disabled title="撤销 (⌘Z)">↩</button>
-          <button id="btn-redo" class="seg-tab" disabled title="重做 (⇧⌘Z)">↪</button>
-        </div>
+          <span class="topbar-div" aria-hidden="true"></span>
 
-        <div class="seg-tabs mobile-secondary hide-beginner" id="ab-tabs" title="A/B 快照对比：独立撤销栈，随时对比两套调音方案">
-          <button class="seg-tab active" data-ab="A">A</button>
-          <button class="seg-tab" data-ab="B">B</button>
-          <button id="btn-ab-copy" class="seg-tab" title="将当前槽位复制到另一槽">A→B</button>
-        </div>
+          <div class="seg-tabs mobile-secondary" title="撤销 / 重做 (⌘Z / ⇧⌘Z)">
+            <button id="btn-undo" class="seg-tab" disabled title="撤销 (⌘Z)">↩</button>
+            <button id="btn-redo" class="seg-tab" disabled title="重做 (⇧⌘Z)">↪</button>
+          </div>
 
-        <div class="file-menu-wrap" id="file-menu-wrap">
-          <button type="button" id="btn-file-menu" class="btn btn-ghost btn-compact" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu-popover" title="导入音频、重载、另存为、导出 MIDI 与导入歌词">文件 ▾</button>
-          <div id="file-menu-popover" class="file-menu-popover hidden" role="menu" aria-label="文件与导入导出操作">
-            <button type="button" id="btn-import-audio" class="btn btn-ghost btn-compact mobile-secondary" role="menuitem" title="导入本地单曲、已有分轨或 AI 自动拆 4 轨">导入本地音频…</button>
-            <button id="btn-reload" class="btn btn-ghost btn-compact hide-beginner mobile-secondary" role="menuitem" title="从磁盘重新读取配置文件">重载</button>
-            <button id="btn-save-as" class="btn btn-ghost btn-compact hide-beginner mobile-secondary" role="menuitem" title="另存为新的配置文件">另存为</button>
-            <button id="btn-midi" class="btn btn-secondary btn-compact hide-beginner mobile-secondary" role="menuitem" title="导出多轨 MIDI (.mid)">导出 MIDI</button>
-            <button id="btn-import-lrc" class="btn btn-ghost btn-compact mobile-secondary" role="menuitem" title="导入或编辑 .lrc / .srt 歌词">导入歌词</button>
+          <div class="seg-tabs mobile-secondary hide-beginner" id="ab-tabs" title="A/B 快照对比：独立撤销栈，随时对比两套调音方案">
+            <button class="seg-tab active" data-ab="A">A</button>
+            <button class="seg-tab" data-ab="B">B</button>
+            <button id="btn-ab-copy" class="seg-tab" title="将当前槽位复制到另一槽">A→B</button>
           </div>
         </div>
-        <button id="btn-save" class="btn btn-secondary btn-compact" title="保存配置到磁盘 (⌘S)">保存配置</button>
 
-        <select id="quality-select" class="select-input select-xs mobile-secondary hide-beginner" title="选择离线导出母带音质规格">
-          <option value="standard" selected>原生 48kHz / 16-bit WAV</option>
-          <option value="hires">Hi-Res 96k/24b FLAC (母带润色+升采样)</option>
-          <option value="master192">超清母带 192k/24b FLAC (母带润色+升采样)</option>
-        </select>
-        <button id="btn-compile" class="btn btn-primary btn-compact" title="离线编译导出无损母带音频">编译导出</button>
+        <div class="topbar-spacer" aria-hidden="true"></div>
 
-        <div class="seg-tabs drawer-tabs" title="右侧面板互斥切换">
-          <button id="btn-toggle-lyrics" class="seg-tab" title="展开/收起右侧实时歌词栏">歌词栏</button>
-          <button id="btn-toggle-chords" class="seg-tab" title="展开/收起和弦助手">和弦助手</button>
-          <button id="btn-toggle-json" class="seg-tab hide-beginner" title="展开/收起 JSON 配置文件面板">JSON</button>
+        <div class="action-right">
+          <div class="file-menu-wrap" id="file-menu-wrap">
+            <button type="button" id="btn-file-menu" class="btn btn-ghost btn-compact" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu-popover" title="导入音频、另存为与重载工程">工程 ▾</button>
+            <div id="file-menu-popover" class="file-menu-popover hidden" role="menu" aria-label="工程与导入操作">
+              <button type="button" id="btn-import-audio" class="menu-item mobile-secondary" role="menuitem" title="导入本地单曲、已有分轨或 AI 自动拆 4 轨"><span>导入本地音频 / 拆轨…</span></button>
+              <button type="button" id="btn-save-as" class="menu-item hide-beginner mobile-secondary" role="menuitem" title="另存为新的配置文件"><span>另存为…</span></button>
+              <div class="menu-sep" role="separator"></div>
+              <button type="button" id="btn-reload" class="menu-item hide-beginner mobile-secondary" role="menuitem" title="重新扫描目录并从磁盘重载当前工程"><span>重载工程与目录</span></button>
+            </div>
+          </div>
+
+          <button type="button" id="btn-save" class="btn btn-secondary btn-compact btn-save-fixed" title="保存配置到磁盘 (⌘S)"><span id="dirty-dot" class="dirty-dot hidden" aria-hidden="true"></span><span>保存</span></button>
+
+          <div class="export-menu-wrap" id="export-menu-wrap">
+            <button type="button" id="btn-export-menu" class="btn btn-primary btn-compact" aria-haspopup="menu" aria-expanded="false" aria-controls="export-menu-popover" title="导出母带音频或多轨 MIDI">导出 ▾</button>
+            <div id="export-menu-popover" class="export-menu-popover hidden" role="menu" aria-label="导出母带音频与 MIDI">
+              <div class="menu-section-label">导出音频母带</div>
+              <button type="button" class="menu-item mobile-secondary" data-export-quality="standard" role="menuitem"><span>原生 48kHz / 16-bit WAV</span><span class="menu-badge">默认</span></button>
+              <button type="button" class="menu-item mobile-secondary" data-export-quality="hires" role="menuitem"><span>Hi-Res 96kHz / 24-bit FLAC</span></button>
+              <button type="button" class="menu-item mobile-secondary" data-export-quality="master192" role="menuitem"><span>超清母带 192kHz / 24-bit FLAC</span></button>
+              <div class="menu-sep" role="separator"></div>
+              <div class="menu-section-label hide-beginner">导出其他</div>
+              <button type="button" id="btn-midi" class="menu-item hide-beginner mobile-secondary" role="menuitem" title="导出多轨 MIDI (.mid)"><span>多轨 MIDI (.mid)</span><span class="menu-badge">含合成轨</span></button>
+            </div>
+          </div>
+
+          <!-- Hidden compatibility controls for macOS native menu shortcuts (⌘E / NN-08) -->
+          <select id="quality-select" class="select-input select-xs hidden" aria-hidden="true" tabindex="-1">
+            <option value="standard" selected>原生 48kHz / 16-bit WAV</option>
+            <option value="hires">Hi-Res 96k/24b FLAC (母带润色+升采样)</option>
+            <option value="master192">超清母带 192k/24b FLAC (母带润色+升采样)</option>
+          </select>
+          <button type="button" id="btn-compile" class="hidden" aria-hidden="true" tabindex="-1">编译导出</button>
+
+          <span class="topbar-div" aria-hidden="true"></span>
+
+          <div class="seg-tabs drawer-tabs" title="右侧面板互斥切换">
+            <button id="btn-toggle-lyrics" class="seg-tab" title="展开/收起右侧实时歌词栏">歌词栏</button>
+            <button id="btn-toggle-chords" class="seg-tab" title="展开/收起和弦助手">和弦助手</button>
+            <button id="btn-toggle-json" class="seg-tab hide-beginner" title="展开/收起 JSON 配置文件面板">JSON</button>
+          </div>
+          <button type="button" id="btn-topbar-more" class="btn btn-ghost btn-compact topbar-more-btn" aria-expanded="false" title="展开或收起更多工具按钮">更多 ▾</button>
         </div>
-        <button type="button" id="btn-topbar-more" class="btn btn-ghost btn-compact topbar-more-btn" aria-expanded="false" title="展开或收起更多工具按钮">更多 ▾</button>
       </div>
       <div id="topbar-more-popover" class="topbar-more-popover hidden" aria-label="更多工具与控制"></div>
     </header>
+
+    <div id="song-library-backdrop" class="song-library-backdrop hidden" aria-hidden="true"></div>
 
     <!-- Error / Status Toast Bar -->
     <div id="banner" class="banner hidden" role="alert"></div>
@@ -166,7 +236,6 @@
 
         <div class="panel-head mixer-panel-head">
           <span class="panel-title">混音台</span>
-          <button type="button" id="btn-import-audio-inline" class="btn btn-xs btn-secondary" title="导入本地单曲、已有分轨或 AI 自动拆 4 轨">+ 导入音频</button>
           <span class="panel-hint mixer-panel-hint" id="mixer-hint">点击轨道调音色与音序</span>
         </div>
         <div id="mixer-list" class="mixer-list"></div>
@@ -462,7 +531,7 @@
           <input id="save-as-title" type="text" class="text-input" placeholder="My Track (v2)" autocomplete="off" />
         </label>
         <div id="save-as-overwrite-wrap" class="modal-warn hidden">
-          <div class="modal-warn-text">⚠ 同名歌曲已存在，继续将覆盖原文件</div>
+          <div id="save-as-overwrite-text" class="modal-warn-text">⚠ 同名歌曲已存在，继续将覆盖原文件</div>
           <label class="modal-confirm-check">
             <input type="checkbox" id="save-as-overwrite-check" />
             <span>我已知晓，确认覆盖原文件</span>
@@ -580,6 +649,13 @@
 
         <div id="import-file-list" class="import-file-list hidden"></div>
 
+        <label class="modal-field import-folder-field">
+          <span class="modal-label">保存到曲库目录</span>
+          <select id="import-folder-select" class="select-input">
+            <option value="">根目录 (songs/)</option>
+          </select>
+        </label>
+
         <details id="import-more-options" class="import-more-options">
           <summary class="import-more-summary">更多选项（歌名 / 网格 BPM / 输出格式）</summary>
           <div class="import-more-body">
@@ -651,6 +727,31 @@
           </div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Folder Create / Rename Modal (Replaces window.prompt) -->
+  <div id="folder-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="folder-modal-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-head">
+        <span class="panel-title" id="folder-modal-title">新建子目录</span>
+        <button type="button" id="btn-close-folder-modal" class="btn btn-xs btn-ghost">关闭</button>
+      </div>
+      <form id="folder-modal-form" class="modal-form" novalidate>
+        <div id="folder-modal-context" class="mono-muted">父目录：根目录 (songs/)</div>
+        <label class="modal-field">
+          <span class="modal-label" id="folder-modal-label">目录名称（支持 / 创建多级目录）</span>
+          <input id="folder-modal-input" type="text" class="text-input" placeholder="例如：翻唱 / 2026 精选" autocomplete="off" />
+        </label>
+        <div id="folder-modal-error" class="modal-error hidden" role="alert"></div>
+        <div class="modal-actions">
+          <span id="folder-modal-preview" class="mono-muted">songs/...</span>
+          <div class="topbar-group">
+            <button type="button" id="btn-folder-modal-cancel" class="btn btn-xs btn-ghost">取消</button>
+            <button type="submit" id="btn-folder-modal-confirm" class="btn btn-xs btn-primary">创建</button>
+          </div>
+        </div>
+      </form>
     </div>
   </div>
 

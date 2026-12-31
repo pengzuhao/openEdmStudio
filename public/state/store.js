@@ -1,7 +1,7 @@
 // Unified client-side state store for OpenEdmStudio.
 // Pure ESM, zero build step, zero external dependencies.
 
-import { songHasEffectiveNotes } from '/lib/schema.mjs';
+import { songHasEffectiveNotes, normalizeFolderPath } from '/lib/schema.mjs';
 
 const MAX_HISTORY = 50;
 
@@ -15,9 +15,15 @@ export const state = {
   proTab: 'studio',          // 'studio' | 'master'
   macroOpen: true,           // macro strip visibility in standard/pro tiers
 
-  // Song catalog & active song
+  // Song catalog, multi-level folder library & active song
   songsList: [],
+  foldersList: [],
   currentSlug: null,
+  currentFolder: '',
+  libSelectedFolder: '',
+  libSearch: '',
+  expandedFolders: new Set(),
+  libraryOpen: false,
   song: null,
   dirty: false,
   lastSavedJson: '',
@@ -223,9 +229,10 @@ export function copyAbSlotToOther() {
   return target;
 }
 
-export function markSaved(song, slug) {
+export function markSaved(song, slug, folder = state.currentFolder) {
   const snap = JSON.stringify(song);
   state.currentSlug = slug;
+  state.currentFolder = normalizeFolderPath(folder) ?? '';
   state.lastSavedJson = snap;
   state.lastCommittedJson = snap;
   state.initialSongSnapshot = snap;
