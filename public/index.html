@@ -76,8 +76,9 @@
         </div>
 
         <div class="file-menu-wrap" id="file-menu-wrap">
-          <button type="button" id="btn-file-menu" class="btn btn-ghost btn-compact" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu-popover" title="重载、另存为、导出 MIDI 与导入歌词">文件 ▾</button>
+          <button type="button" id="btn-file-menu" class="btn btn-ghost btn-compact" aria-haspopup="menu" aria-expanded="false" aria-controls="file-menu-popover" title="导入音频、重载、另存为、导出 MIDI 与导入歌词">文件 ▾</button>
           <div id="file-menu-popover" class="file-menu-popover hidden" role="menu" aria-label="文件与导入导出操作">
+            <button type="button" id="btn-import-audio" class="btn btn-ghost btn-compact mobile-secondary" role="menuitem" title="导入本地单曲、已有分轨或 AI 自动拆 4 轨">导入本地音频…</button>
             <button id="btn-reload" class="btn btn-ghost btn-compact hide-beginner mobile-secondary" role="menuitem" title="从磁盘重新读取配置文件">重载</button>
             <button id="btn-save-as" class="btn btn-ghost btn-compact hide-beginner mobile-secondary" role="menuitem" title="另存为新的配置文件">另存为</button>
             <button id="btn-midi" class="btn btn-secondary btn-compact hide-beginner mobile-secondary" role="menuitem" title="导出多轨 MIDI (.mid)">导出 MIDI</button>
@@ -105,6 +106,20 @@
 
     <!-- Error / Status Toast Bar -->
     <div id="banner" class="banner hidden" role="alert"></div>
+
+    <!-- Background Audio Import Task Status Strip -->
+    <div id="import-bg-bar" class="import-bg-bar hidden" role="status" aria-live="polite">
+      <div class="import-bg-main">
+        <span class="import-bg-dot" aria-hidden="true"></span>
+        <span id="import-bg-text" class="import-bg-text">后台导入任务进行中…</span>
+        <span id="import-bg-elapsed" class="mono-muted">0s</span>
+      </div>
+      <div class="import-bg-actions">
+        <div class="import-bg-track" aria-hidden="true"><div id="import-bg-fill" class="import-bg-fill"></div></div>
+        <button type="button" id="btn-import-bg-open" class="btn btn-xs btn-ghost">查看进度</button>
+        <button type="button" id="btn-import-bg-cancel" class="btn btn-xs btn-ghost">取消</button>
+      </div>
+    </div>
 
     <!-- Arrangement Timeline (Multi-Track Matrix + Automation) -->
     <section class="timeline-bar" id="timeline-bar" aria-label="多轨段落编排时间轴">
@@ -149,9 +164,10 @@
           <div id="mix-preset-slot"></div>
         </div>
 
-        <div class="panel-head">
+        <div class="panel-head mixer-panel-head">
           <span class="panel-title">混音台</span>
-          <span class="panel-hint" id="mixer-hint">点击轨道调音色与音序</span>
+          <button type="button" id="btn-import-audio-inline" class="btn btn-xs btn-secondary" title="导入本地单曲、已有分轨或 AI 自动拆 4 轨">+ 导入音频</button>
+          <span class="panel-hint mixer-panel-hint" id="mixer-hint">点击轨道调音色与音序</span>
         </div>
         <div id="mixer-list" class="mixer-list"></div>
 
@@ -506,6 +522,132 @@
           <div class="topbar-group">
             <button type="button" id="btn-confirm-cancel" class="btn btn-xs btn-ghost">取消</button>
             <button type="button" id="btn-confirm-ok" class="btn btn-xs btn-primary">确认继续</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import Local Audio Modal (Single / AI Demucs 4-Stem / Multi-Stem) -->
+  <div id="import-audio-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="import-audio-modal-title">
+    <div class="modal-card import-modal-card">
+      <div class="modal-head">
+        <span class="panel-title" id="import-audio-modal-title">导入本地音频</span>
+        <button type="button" id="btn-close-import-modal" class="btn btn-xs btn-ghost">关闭</button>
+      </div>
+
+      <!-- Form View -->
+      <form id="import-form-view" class="modal-form import-modal-body" novalidate>
+        <div id="import-mode-group" class="import-mode-group" role="radiogroup" aria-label="导入模式">
+          <button type="button" class="import-mode-btn" data-mode="single" role="radio" aria-checked="false">
+            <span class="import-mode-head">
+              <span class="import-mode-title">单曲直导</span>
+            </span>
+            <span class="import-mode-sub">原轨，1 秒可用</span>
+          </button>
+          <button type="button" class="import-mode-btn" data-mode="demucs4" role="radio" aria-checked="false">
+            <span class="import-mode-head">
+              <span class="import-mode-title">AI 自动拆 4 轨</span>
+              <span id="import-demucs-badge" class="import-status-badge hidden">未安装</span>
+            </span>
+            <span id="import-demucs-sub" class="import-mode-sub">htdemucs · 人声/鼓/贝斯/其他</span>
+          </button>
+          <button type="button" class="import-mode-btn" data-mode="stems" role="radio" aria-checked="false">
+            <span class="import-mode-head">
+              <span class="import-mode-title">已有分轨多选</span>
+            </span>
+            <span class="import-mode-sub">2–6 轨，自动猜角色</span>
+          </button>
+        </div>
+
+        <div id="import-demucs-hint" class="import-cap-hint hidden">
+          <div class="import-cap-hint-top">
+            <span id="import-demucs-reason" class="import-cap-reason">本机未检测到 Demucs，AI 自动拆轨暂不可用（仍可使用单曲直导或已有分轨多选）。</span>
+            <button type="button" id="btn-import-refresh-caps" class="btn btn-xs btn-ghost">重新检测</button>
+          </div>
+          <div class="import-cap-cmd-row">
+            <code id="import-demucs-cmd" class="import-cap-cmd">pipx install demucs</code>
+            <button type="button" id="btn-import-copy-cmd" class="btn btn-xs btn-secondary">复制命令</button>
+          </div>
+          <div class="import-cap-alt mono-muted">也可在独立 venv 或 conda 中运行：<code>pip install demucs soundfile</code></div>
+        </div>
+
+        <div id="import-dropzone" class="import-dropzone" role="button" tabindex="0" aria-label="点击或拖拽选择音频文件">
+          <input id="import-audio-file-input" type="file" accept=".wav,.flac,.mp3,.m4a,.ogg" class="hidden" />
+          <div class="import-dropzone-title">拖入音频文件到这里，或 <span class="import-dropzone-link">点击选择</span></div>
+          <div id="import-dropzone-sub" class="mono-muted">支持 WAV / FLAC / MP3 / M4A / OGG · 单文件 ≤ 200 MB · ≤ 15 分钟</div>
+        </div>
+
+        <div id="import-file-list" class="import-file-list hidden"></div>
+
+        <details id="import-more-options" class="import-more-options">
+          <summary class="import-more-summary">更多选项（歌名 / 网格 BPM / 输出格式）</summary>
+          <div class="import-more-body">
+            <div class="import-options-grid">
+              <label class="modal-field">
+                <span class="modal-label">显示标题（支持中文）</span>
+                <input id="import-title-input" type="text" class="text-input" placeholder="默认使用原文件名" autocomplete="off" />
+              </label>
+              <label class="modal-field">
+                <span class="modal-label">工程 ID（ASCII Slug，可留空自动生成）</span>
+                <input id="import-slug-input" type="text" class="text-input mono-val" placeholder="auto-generated" autocomplete="off" />
+                <span id="import-slug-preview" class="mono-muted">songs/自动生成.json</span>
+              </label>
+            </div>
+
+            <div id="import-overwrite-wrap" class="modal-warn hidden">
+              <div class="modal-warn-text">⚠ 目标 Slug 已存在，继续将覆盖原歌曲与分轨目录</div>
+              <label class="modal-confirm-check">
+                <input type="checkbox" id="import-overwrite-check" />
+                <span>我已知晓，确认覆盖原文件</span>
+              </label>
+            </div>
+
+            <div class="import-options-grid">
+              <label class="modal-field">
+                <span class="modal-label">网格参考 BPM</span>
+                <input id="import-bpm-input" type="number" min="60" max="200" step="1" value="120" class="num-input mono-val" />
+                <span class="import-field-note">仅影响节拍网格与叠加合成器，不改变导入音频速度</span>
+              </label>
+              <label class="modal-field">
+                <span class="modal-label">输出格式</span>
+                <select id="import-format-select" class="select-input">
+                  <option value="flac">FLAC 无损省空间</option>
+                  <option value="wav">WAV 原样保留</option>
+                </select>
+                <span id="import-ffmpeg-note" class="import-field-note hidden"></span>
+              </label>
+            </div>
+          </div>
+        </details>
+
+        <div id="import-audio-error" class="modal-error hidden" role="alert"></div>
+
+        <div class="modal-actions import-modal-actions">
+          <span id="import-footer-hint" class="mono-muted">请选择要导入的本地音频</span>
+          <div class="topbar-group import-btn-group">
+            <button type="button" id="btn-import-cancel" class="btn btn-xs btn-ghost">取消</button>
+            <button type="submit" id="btn-import-submit" class="btn btn-xs btn-primary" disabled>开始导入</button>
+          </div>
+        </div>
+      </form>
+
+      <!-- Async Progress View -->
+      <div id="import-progress-view" class="modal-form import-progress-view hidden">
+        <div class="import-job-head">
+          <span id="import-job-stage" class="import-job-stage">准备上传…</span>
+          <span id="import-job-elapsed" class="mono-muted">0.0s</span>
+        </div>
+        <div class="progress-track">
+          <div id="import-job-progress-bar" class="progress-bar import-progress-bar"></div>
+        </div>
+        <div id="import-job-log-tail" class="import-job-log mono-muted">正在等待任务输出…</div>
+        <div id="import-job-warnings" class="compile-warnings hidden"></div>
+        <div class="modal-actions import-modal-actions">
+          <span id="import-job-hint" class="mono-muted">任务正在后台执行，可收起弹窗继续编辑</span>
+          <div class="topbar-group import-btn-group">
+            <button type="button" id="btn-import-run-bg" class="btn btn-xs btn-secondary">后台运行</button>
+            <button type="button" id="btn-import-cancel-job" class="btn btn-xs btn-danger">取消任务</button>
           </div>
         </div>
       </div>

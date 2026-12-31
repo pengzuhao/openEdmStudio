@@ -1590,6 +1590,16 @@ export class LivePlayer {
     return this.playStartSongSec;
   }
 
+  _getMaxStemDurationSec() {
+    let maxDur = 0;
+    for (const buf of this.stemBuffers.values()) {
+      if (buf && Number.isFinite(buf.duration) && buf.duration > maxDur) {
+        maxDur = buf.duration;
+      }
+    }
+    return maxDur;
+  }
+
   _stopStemSources() {
     for (const src of this.activeStemSources) {
       try { src.stop(); } catch {}
@@ -1875,11 +1885,14 @@ export class LivePlayer {
               this._startStemSources(this.nextStepTime, this._barStepToSec(loopSec.startBar, 0));
             }
           }
-        } else if (this.currentBar >= totalBars) {
-          this.currentBar = 0;
-          if (this.stemBuffers.size > 0) {
+        } else if (this.stemBuffers.size > 0) {
+          const effectiveEndSec = Math.max(totalBars * 4 * beatSec, this._getMaxStemDurationSec());
+          if (this._barStepToSec(this.currentBar, 0) >= effectiveEndSec) {
+            this.currentBar = 0;
             this._startStemSources(this.nextStepTime, 0);
           }
+        } else if (this.currentBar >= totalBars) {
+          this.currentBar = 0;
         }
       }
     }

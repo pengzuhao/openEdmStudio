@@ -142,7 +142,8 @@ final class StudioServer {
         proc.currentDirectoryURL = URL(fileURLWithPath: projectDir)
 
         var env = ProcessInfo.processInfo.environment
-        var pathParts = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        let localBin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path
+        var pathParts = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", localBin]
         if !nodeBin.hasSuffix("/env") {
             let nodeDir = (nodeBin as NSString).deletingLastPathComponent
             if !pathParts.contains(nodeDir) {

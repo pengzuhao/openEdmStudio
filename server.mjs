@@ -13,6 +13,7 @@ import {
   computeSongDurationSec
 } from './lib/schema.mjs';
 import { exportSongToMidi } from './lib/midi.mjs';
+import { ImportManager, detectCapabilities } from './lib/importer.mjs';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -383,10 +384,20 @@ function isLoopbackHost(hostHeader) {
   return /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host);
 }
 
+function isLoopbackOrigin(req) {
+  const sfs = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (sfs === 'cross-site') return false;
+  const origin = req.headers.origin;
+  if (origin === undefined || origin === null || origin === '') return true;
+  const o = String(origin).trim().toLowerCase();
+  return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(o);
+}
+
 export function createStudioServer(options = {}) {
   const { onRenderComplete } = options;
+  const importer = options.importer || new ImportManager({ songsDir: SONGS_DIR, stemsDir: STEMS_DIR });
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     try {
       if (!isLoopbackHost(req.headers.host)) {
         return sendJson(res, 403, { error: 'Forbidden: loopback Host required' });
@@ -397,6 +408,89 @@ export function createStudioServer(options = {}) {
         pathname = decodeURIComponent(url.pathname);
       } catch {
         return sendJson(res, 400, { error: 'Invalid URL encoding' });
+      }
+
+      // API: import capabilities
+      if (req.method === 'GET' && pathname === '/api/import/capabilities') {
+        const forceRefresh = url.searchParams.get('refresh') === '1';
+        const caps = await detectCapabilities({ forceRefresh });
+        return sendJson(res, 200, caps);
+      }
+
+      // API: stream audio file upload for import
+      if (req.method === 'POST' && pathname === '/api/import/upload') {
+        if (!isLoopbackOrigin(req)) {
+          return sendJson(res, 403, { error: 'Forbidden: loopback Origin required' });
+        }
+        try {
+          const uploaded = await importer.streamUploadToTemp(req, {
+            rawFilename: req.headers['x-file-name'],
+            contentLength: req.headers['content-length']
+          });
+          return sendJson(res, 200, uploaded);
+        } catch (err) {
+          const status = err.statusCode || 400;
+          return sendJson(res, status, { error: err.message || '上传失败' });
+        }
+      }
+
+      // API: create async import / separation job
+      if (req.method === 'POST' && pathname === '/api/import/jobs') {
+        if (!isLoopbackOrigin(req)) {
+          return sendJson(res, 403, { error: 'Forbidden: loopback Origin required' });
+        }
+        const buf = await readBodyBuffer(req, 256 * 1024);
+        let payload;
+        try {
+          payload = JSON.parse(buf.toString('utf8'));
+        } catch (err) {
+          return sendJson(res, 400, { error: `JSON 语法错误: ${err.message}` });
+        }
+        try {
+          const created = await importer.createJob(payload);
+          return sendJson(res, 202, created);
+        } catch (err) {
+          if (err.code === 'SLUG_EXISTS') {
+            return sendJson(res, 409, {
+              error: err.message,
+              code: 'SLUG_EXISTS',
+              slug: err.slug
+            });
+          }
+          const status = err.statusCode || 400;
+          const body = { error: err.message || '无法创建导入任务' };
+          if (err.installHint) body.installHint = err.installHint;
+          return sendJson(res, status, body);
+        }
+      }
+
+      // API: cancel import job
+      if (req.method === 'POST' && pathname.startsWith('/api/import/jobs/') && pathname.endsWith('/cancel')) {
+        if (!isLoopbackOrigin(req)) {
+          return sendJson(res, 403, { error: 'Forbidden: loopback Origin required' });
+        }
+        const jobId = pathname.slice('/api/import/jobs/'.length, -'/cancel'.length).trim();
+        if (!jobId || jobId.includes('/')) {
+          return sendJson(res, 400, { error: '无效的任务 ID' });
+        }
+        const cancelled = await importer.cancelJob(jobId);
+        if (!cancelled) {
+          return sendJson(res, 404, { error: '找不到导入任务' });
+        }
+        return sendJson(res, 200, cancelled);
+      }
+
+      // API: poll import job status
+      if (req.method === 'GET' && pathname.startsWith('/api/import/jobs/')) {
+        const jobId = pathname.slice('/api/import/jobs/'.length).trim();
+        if (!jobId || jobId.includes('/')) {
+          return sendJson(res, 400, { error: '无效的任务 ID' });
+        }
+        const job = importer.getJob(jobId);
+        if (!job) {
+          return sendJson(res, 404, { error: '找不到导入任务' });
+        }
+        return sendJson(res, 200, job);
       }
 
       // API: list songs
@@ -764,6 +858,12 @@ export function createStudioServer(options = {}) {
       sendJson(res, status, { error: err.message || 'Internal Server Error' });
     }
   });
+
+  server.importer = importer;
+  server.on('close', () => {
+    importer.shutdown().catch(() => {});
+  });
+  return server;
 }
 
 // Start directly when executed as main entry
@@ -772,6 +872,16 @@ if (isMain) {
   const port = Number(process.env.PORT) || 4321;
   const host = process.env.HOST || '127.0.0.1';
   const server = createStudioServer();
+  const handleSignal = () => {
+    server.importer.shutdown()
+      .catch(() => {})
+      .finally(() => {
+        server.close(() => process.exit(0));
+        setTimeout(() => process.exit(0), 2000).unref();
+      });
+  };
+  process.on('SIGINT', handleSignal);
+  process.on('SIGTERM', handleSignal);
   server.listen(port, host, () => {
     console.log(`OpenEdmStudio running at http://${host}:${port}`);
     console.log(`Songs dir:   ${SONGS_DIR}`);

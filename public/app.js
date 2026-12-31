@@ -246,6 +246,8 @@ const el = {
   btnMidi: document.getElementById('btn-midi'),
   qualitySelect: document.getElementById('quality-select'),
   btnCompile: document.getElementById('btn-compile'),
+  btnImportAudio: document.getElementById('btn-import-audio'),
+  btnImportAudioInline: document.getElementById('btn-import-audio-inline'),
   btnImportLrc: document.getElementById('btn-import-lrc'),
   btnToggleLyrics: document.getElementById('btn-toggle-lyrics'),
   btnToggleChords: document.getElementById('btn-toggle-chords'),
@@ -368,7 +370,50 @@ const el = {
   confirmModalMessage: document.getElementById('confirm-modal-message'),
   btnCloseConfirm: document.getElementById('btn-close-confirm'),
   btnConfirmCancel: document.getElementById('btn-confirm-cancel'),
-  btnConfirmOk: document.getElementById('btn-confirm-ok')
+  btnConfirmOk: document.getElementById('btn-confirm-ok'),
+  importBgBar: document.getElementById('import-bg-bar'),
+  importBgText: document.getElementById('import-bg-text'),
+  importBgElapsed: document.getElementById('import-bg-elapsed'),
+  importBgFill: document.getElementById('import-bg-fill'),
+  btnImportBgOpen: document.getElementById('btn-import-bg-open'),
+  btnImportBgCancel: document.getElementById('btn-import-bg-cancel'),
+  importAudioModal: document.getElementById('import-audio-modal'),
+  btnCloseImportModal: document.getElementById('btn-close-import-modal'),
+  importFormView: document.getElementById('import-form-view'),
+  importModeGroup: document.getElementById('import-mode-group'),
+  importDemucsBadge: document.getElementById('import-demucs-badge'),
+  importDemucsSub: document.getElementById('import-demucs-sub'),
+  importDemucsHint: document.getElementById('import-demucs-hint'),
+  importDemucsReason: document.getElementById('import-demucs-reason'),
+  importDemucsCmd: document.getElementById('import-demucs-cmd'),
+  btnImportCopyCmd: document.getElementById('btn-import-copy-cmd'),
+  btnImportRefreshCaps: document.getElementById('btn-import-refresh-caps'),
+  importDropzone: document.getElementById('import-dropzone'),
+  importAudioFileInput: document.getElementById('import-audio-file-input'),
+  importDropzoneSub: document.getElementById('import-dropzone-sub'),
+  importFileList: document.getElementById('import-file-list'),
+  importMoreOptions: document.getElementById('import-more-options'),
+  importTitleInput: document.getElementById('import-title-input'),
+  importSlugInput: document.getElementById('import-slug-input'),
+  importSlugPreview: document.getElementById('import-slug-preview'),
+  importOverwriteWrap: document.getElementById('import-overwrite-wrap'),
+  importOverwriteCheck: document.getElementById('import-overwrite-check'),
+  importBpmInput: document.getElementById('import-bpm-input'),
+  importFormatSelect: document.getElementById('import-format-select'),
+  importFfmpegNote: document.getElementById('import-ffmpeg-note'),
+  importAudioError: document.getElementById('import-audio-error'),
+  importFooterHint: document.getElementById('import-footer-hint'),
+  btnImportCancel: document.getElementById('btn-import-cancel'),
+  btnImportSubmit: document.getElementById('btn-import-submit'),
+  importProgressView: document.getElementById('import-progress-view'),
+  importJobStage: document.getElementById('import-job-stage'),
+  importJobElapsed: document.getElementById('import-job-elapsed'),
+  importJobProgressBar: document.getElementById('import-job-progress-bar'),
+  importJobLogTail: document.getElementById('import-job-log-tail'),
+  importJobWarnings: document.getElementById('import-job-warnings'),
+  importJobHint: document.getElementById('import-job-hint'),
+  btnImportRunBg: document.getElementById('btn-import-run-bg'),
+  btnImportCancelJob: document.getElementById('btn-import-cancel-job')
 };
 
 // ── Live Player, Meters & Spectrum Loop ────────────────────────────────────
@@ -1005,12 +1050,27 @@ function updateSongMeta() {
   const bars = computeTotalBars(state.song);
   const dur = computeSongDurationSec(state.song);
   const hasStems = getAudioTracks().length > 0;
+  const isImported = Boolean(
+    state.currentSlug?.startsWith('import-')
+    || state.song.genre === 'Imported Audio'
+    || state.song.artist === 'Local Import'
+  );
   el.songMeta.textContent = `${state.song.key || '-'} · ${state.song.bpm} BPM · ${bars} bars · ${formatDuration(dur)}`;
   el.bpmInput.value = state.song.bpm;
-  el.bpmInput.title = hasStems
-    ? '仅影响合成器叠轨与小节网格速度，不改变 FLAC 音频分轨速度'
-    : '调整工程速度 (BPM)';
-  if (el.lcdKey) el.lcdKey.textContent = state.song.key || '-';
+  el.bpmInput.title = isImported
+    ? '参考节拍网格（默认 120 BPM，不改变导入音频播放速度）'
+    : (hasStems
+      ? '仅影响合成器叠轨与小节网格速度，不改变 FLAC 音频分轨速度'
+      : '调整工程速度 (BPM)');
+  if (el.lcdKey) {
+    el.lcdKey.textContent = state.song.key || '-';
+    const keyTitle = isImported
+      ? '默认调性占位（未自动检测调性）'
+      : '当前工程调性';
+    el.lcdKey.title = keyTitle;
+    const keyCell = el.lcdKey.closest('.lcd-key-cell');
+    if (keyCell) keyCell.title = keyTitle;
+  }
 }
 
 function updateMidiButton() {
@@ -1177,6 +1237,20 @@ function closeFileMenu() {
   syncFileMenuUi();
 }
 
+const MOBILE_POPOVER_GROUPS = [
+  { id: 'transport', title: '走带与 A/B', hideBeginner: false },
+  { id: 'file', title: '文件与导入', hideBeginner: false },
+  { id: 'quality', title: '导出音质', hideBeginner: true }
+];
+
+function getMobilePopoverGroupId(node) {
+  if (node.classList?.contains('lcd-bar')) return 'transport';
+  if (node.id === 'btn-solo-vocal' || node.id === 'btn-loop-sec' || node.id === 'ab-tabs') return 'transport';
+  if (node.querySelector?.('#btn-undo')) return 'transport';
+  if (node.id === 'quality-select') return 'quality';
+  return 'file';
+}
+
 function collectMobilePopoverNodes() {
   if (!el.topbar || !el.topbarMorePopover || mobilePopoverSlots.length > 0) return;
   const nodes = [];
@@ -1185,7 +1259,8 @@ function collectMobilePopoverNodes() {
   el.topbar.querySelectorAll('.mobile-secondary').forEach((n) => nodes.push(n));
   for (const node of nodes) {
     const anchor = document.createComment('topbar-popover-slot');
-    mobilePopoverSlots.push({ node, anchor });
+    const groupId = getMobilePopoverGroupId(node);
+    mobilePopoverSlots.push({ node, anchor, groupId });
   }
 }
 
@@ -1202,10 +1277,28 @@ function syncTopbarMoreUi() {
   if (el.topbarMorePopover) {
     if (open) {
       collectMobilePopoverNodes();
-      for (const slot of mobilePopoverSlots) {
-        if (slot.node.parentNode !== el.topbarMorePopover) {
-          slot.node.parentNode?.insertBefore(slot.anchor, slot.node);
-          el.topbarMorePopover.appendChild(slot.node);
+      const hasGroups = el.topbarMorePopover.querySelector('.topbar-more-group');
+      if (!hasGroups) {
+        const groupBodies = new Map();
+        for (const grp of MOBILE_POPOVER_GROUPS) {
+          const section = document.createElement('div');
+          section.className = `topbar-more-group${grp.hideBeginner ? ' hide-beginner' : ''}`;
+          section.dataset.group = grp.id;
+          const heading = document.createElement('div');
+          heading.className = 'topbar-more-group-title';
+          heading.textContent = grp.title;
+          const body = document.createElement('div');
+          body.className = 'topbar-more-group-body';
+          section.append(heading, body);
+          el.topbarMorePopover.appendChild(section);
+          groupBodies.set(grp.id, body);
+        }
+        for (const slot of mobilePopoverSlots) {
+          const targetBody = groupBodies.get(slot.groupId) || groupBodies.get('file');
+          if (slot.node.parentNode !== targetBody) {
+            slot.node.parentNode?.insertBefore(slot.anchor, slot.node);
+            targetBody.appendChild(slot.node);
+          }
         }
       }
       el.topbarMorePopover.classList.remove('hidden');
@@ -1217,6 +1310,7 @@ function syncTopbarMoreUi() {
           slot.anchor.remove();
         }
       }
+      el.topbarMorePopover.replaceChildren();
     }
   }
   syncFileMenuUi();
@@ -1509,11 +1603,16 @@ function syncAutomationToggleUi() {
   }
 }
 
+function isVocalOnlySolo() {
+  const vocal = findAudioTrack('vocals');
+  return Boolean(vocal) && !vocal.muted && Boolean(vocal.solo) && getAudioTracks().every((t) => t.id === 'vocals' || !t.solo);
+}
+
 function updateSoloVocalButton() {
   const vocal = findAudioTrack('vocals');
   el.btnSoloVocal.classList.toggle('hidden', !vocal);
   if (!vocal) return;
-  const isOnlyVocal = Boolean(vocal.solo) && getAudioTracks().every((t) => t.id === 'vocals' || !t.solo);
+  const isOnlyVocal = isVocalOnlySolo();
   el.btnSoloVocal.classList.toggle('active', isOnlyVocal);
   el.btnSoloVocal.textContent = isOnlyVocal ? '✓ 人声干声中' : '仅听人声干声';
 }
@@ -4276,6 +4375,831 @@ async function handleExportMidi() {
   a.click();
 }
 
+// ── Local Audio Import & Optional Async Demucs 4-Stem ──────────────────────
+
+const IMPORT_ALLOWED_EXTS = ['.wav', '.flac', '.mp3', '.m4a', '.ogg'];
+const IMPORT_STEM_ROLES = [
+  { value: 'vocal', label: '人声 Vocal' },
+  { value: 'drums', label: '鼓组 Drums' },
+  { value: 'bass', label: '贝斯 Bass' },
+  { value: 'backing', label: '伴奏 Backing' }
+];
+
+const importState = {
+  capabilities: null,
+  mode: 'single',
+  modeUserSelected: false,
+  files: [], // [{ file, role, uploadId, durationSec, sampleRate }]
+  uploading: false,
+  uploadAbort: null,
+  activeJobId: null,
+  jobStatus: null, // 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
+  jobStage: '',
+  jobProgress: 0,
+  jobElapsedMs: 0,
+  jobLogTail: '',
+  jobWarnings: [],
+  pollTimer: null,
+  pollToken: 0,
+  runInBg: false
+};
+
+function isImportBusy() {
+  return importState.uploading || (Boolean(importState.activeJobId) && (importState.jobStatus === 'queued' || importState.jobStatus === 'running'));
+}
+
+function stripAudioExt(name) {
+  return String(name || '').replace(/\.[^.]+$/, '').trim();
+}
+
+function getFileExtLower(name) {
+  const m = String(name || '').toLowerCase().match(/(\.[a-z0-9]+)$/);
+  return m ? m[1] : '';
+}
+
+function formatFileSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+function guessStemRole(filename) {
+  const base = stripAudioExt(filename).toLowerCase();
+  if (/vocal|vox|人声|acapella|lead.?vocal|sing/.test(base)) return 'vocal';
+  if (/drum|kick|snare|perc|hi.?hat|鼓/.test(base)) return 'drums';
+  if (/bass|贝斯|低音/.test(base)) return 'bass';
+  return 'backing';
+}
+
+function setImportError(msg) {
+  if (!el.importAudioError) return;
+  if (!msg) {
+    el.importAudioError.textContent = '';
+    el.importAudioError.classList.add('hidden');
+  } else {
+    el.importAudioError.textContent = msg;
+    el.importAudioError.classList.remove('hidden');
+  }
+}
+
+function updateImportSlugPreview() {
+  if (!el.importSlugPreview) return;
+  const rawSlug = (el.importSlugInput?.value || '').trim();
+  if (rawSlug) {
+    if (isValidSongSlug(rawSlug)) {
+      el.importSlugPreview.textContent = `songs/${rawSlug}.json`;
+      el.importSlugPreview.style.color = '';
+    } else {
+      el.importSlugPreview.textContent = 'Slug 须以英文/数字/下划线开头，仅含 ASCII 字母、数字、-、_';
+      el.importSlugPreview.style.color = '#fca5a5';
+    }
+    return;
+  }
+  const titleVal = (el.importTitleInput?.value || '').trim();
+  const ascii = sanitizeSlug(titleVal);
+  if (ascii && ascii !== 'untitled' && isValidSongSlug(ascii)) {
+    el.importSlugPreview.textContent = `自动：songs/${ascii}.json（冲突自动加序号）`;
+    el.importSlugPreview.style.color = '';
+  } else {
+    el.importSlugPreview.textContent = '自动生成：songs/import-YYYYMMDD-xxxx.json';
+    el.importSlugPreview.style.color = '';
+  }
+}
+
+function updateImportBgBar() {
+  if (!el.importBgBar) return;
+  const show = isImportBusy() && (importState.runInBg || el.importAudioModal?.classList.contains('hidden'));
+  el.importBgBar.classList.toggle('hidden', !show);
+  if (!show) return;
+  const pct = Math.max(0, Math.min(100, Math.round(importState.jobProgress * 100)));
+  if (el.importBgText) el.importBgText.textContent = importState.jobStage || '后台导入音频处理中…';
+  if (el.importBgElapsed) el.importBgElapsed.textContent = `${(importState.jobElapsedMs / 1000).toFixed(0)}s`;
+  if (el.importBgFill) el.importBgFill.style.width = `${pct}%`;
+}
+
+function showImportView(view) {
+  const showProgress = view === 'progress';
+  el.importFormView?.classList.toggle('hidden', showProgress);
+  el.importProgressView?.classList.toggle('hidden', !showProgress);
+}
+
+function syncImportModeUi() {
+  const caps = importState.capabilities;
+  const demucsAvail = Boolean(caps?.demucs?.available);
+  const maxStems = caps?.limits?.maxStems || 6;
+  const maxMb = Math.round((caps?.limits?.maxFileBytes || 209715200) / (1024 * 1024));
+  const maxMin = Math.round((caps?.limits?.maxDurationSec || 900) / 60);
+
+  el.importModeGroup?.querySelectorAll('.import-mode-btn').forEach((btn) => {
+    const m = btn.dataset.mode;
+    const active = m === importState.mode;
+    btn.classList.toggle('active', active);
+    btn.classList.toggle('unavailable', m === 'demucs4' && Boolean(caps) && !demucsAvail);
+    btn.setAttribute('aria-checked', String(active));
+  });
+
+  const rawReason = String(caps?.demucs?.reason || '');
+  const demucsDisabled = Boolean(caps?.demucs?.disabled === true || rawReason.includes('禁用'));
+
+  if (el.importDemucsBadge) {
+    el.importDemucsBadge.classList.toggle('hidden', !caps || demucsAvail);
+    el.importDemucsBadge.textContent = demucsDisabled ? '已禁用' : '未安装';
+  }
+  if (el.importDemucsSub) {
+    if (caps && demucsAvail) {
+      el.importDemucsSub.textContent = '预计 20–90s（纯 CPU 更久）';
+    } else {
+      el.importDemucsSub.textContent = 'htdemucs · 人声/鼓/贝斯/其他';
+    }
+  }
+  if (el.importDemucsHint) {
+    const showHint = Boolean(caps) && !demucsAvail;
+    el.importDemucsHint.classList.toggle('hidden', !showHint);
+    if (showHint) {
+      if (el.importDemucsReason) {
+        const hasInternalEnum = /OPENEDM_DISABLE_DEMUCS|not_found/i.test(rawReason);
+        if (demucsDisabled) {
+          el.importDemucsReason.textContent = 'AI 自动拆轨当前已禁用，仍可使用单曲直导或已有分轨多选。';
+        } else if (!rawReason || hasInternalEnum) {
+          el.importDemucsReason.textContent = '本机尚未安装 Demucs，仍可使用单曲直导或已有分轨多选。';
+        } else {
+          el.importDemucsReason.textContent = rawReason.includes('仍可使用')
+            ? rawReason
+            : `${rawReason}，仍可使用单曲直导或已有分轨多选。`;
+        }
+      }
+      if (el.importDemucsCmd) {
+        const rawCmd = String(caps.demucs?.installHint || 'pipx install demucs');
+        const cleanCmd = rawCmd.split(/\s+#/)[0].trim() || 'pipx install demucs';
+        el.importDemucsCmd.textContent = cleanCmd;
+      }
+    }
+  }
+
+  if (el.importAudioFileInput) {
+    if (importState.mode === 'stems') el.importAudioFileInput.setAttribute('multiple', '');
+    else el.importAudioFileInput.removeAttribute('multiple');
+  }
+  if (el.importDropzoneSub) {
+    el.importDropzoneSub.textContent = importState.mode === 'stems'
+      ? `可一次多选 2–${maxStems} 个分轨文件 · 支持 WAV / FLAC / MP3 / M4A / OGG · 单文件 ≤ ${maxMb} MB`
+      : `支持 WAV / FLAC / MP3 / M4A / OGG · 单文件 ≤ ${maxMb} MB · ≤ ${maxMin} 分钟`;
+  }
+
+  syncImportFormatUi();
+  updateImportSubmitState();
+}
+
+function syncImportFormatUi() {
+  if (!el.importFormatSelect) return;
+  const caps = importState.capabilities;
+  const ffmpegAvail = caps ? Boolean(caps.ffmpeg?.available) : true;
+  const flacOpt = el.importFormatSelect.querySelector('option[value="flac"]');
+  if (flacOpt) {
+    flacOpt.disabled = !ffmpegAvail;
+    flacOpt.textContent = ffmpegAvail ? 'FLAC 无损省空间' : 'FLAC（缺 ffmpeg，将自动回退原格式/WAV）';
+  }
+  if (!ffmpegAvail && el.importFormatSelect.value === 'flac') {
+    el.importFormatSelect.value = 'wav';
+  }
+  if (el.importFfmpegNote) {
+    if (caps && !ffmpegAvail) {
+      el.importFfmpegNote.textContent = '未检测到 ffmpeg，导入时将保留原格式/WAV。';
+      el.importFfmpegNote.classList.remove('hidden');
+    } else {
+      el.importFfmpegNote.textContent = '';
+      el.importFfmpegNote.classList.add('hidden');
+    }
+  }
+}
+
+function updateImportSubmitState() {
+  if (!el.btnImportSubmit) return;
+  const caps = importState.capabilities;
+  const demucsUnavailable = importState.mode === 'demucs4' && Boolean(caps) && !caps.demucs?.available;
+  const count = importState.files.length;
+  let canSubmit = count > 0 && !isImportBusy() && !demucsUnavailable;
+  if (importState.mode === 'stems' && count < 2) canSubmit = false;
+  el.btnImportSubmit.disabled = !canSubmit;
+
+  if (el.importFooterHint) {
+    if (demucsUnavailable) {
+      el.importFooterHint.textContent = 'Demucs 未安装，请切换「单曲直导」或先安装后点击重新检测';
+    } else if (count === 0) {
+      el.importFooterHint.textContent = importState.mode === 'stems' ? '请至少选择 2 个分轨文件' : '请选择要导入的本地音频';
+    } else if (importState.mode === 'stems' && count < 2) {
+      el.importFooterHint.textContent = '已有分轨模式请至少选择 2 个文件（单文件请切到「单曲直导」）';
+    } else {
+      const totalBytes = importState.files.reduce((sum, item) => sum + (item.file?.size || 0), 0);
+      el.importFooterHint.textContent = `已选 ${count} 个文件 · 合计 ${formatFileSize(totalBytes)}`;
+    }
+  }
+}
+
+function renderImportFileList() {
+  if (!el.importFileList) return;
+  el.importFileList.innerHTML = '';
+  if (importState.files.length === 0) {
+    el.importFileList.classList.add('hidden');
+    updateImportSubmitState();
+    return;
+  }
+  el.importFileList.classList.remove('hidden');
+  importState.files.forEach((entry, idx) => {
+    const row = document.createElement('div');
+    row.className = 'import-file-row';
+
+    const info = document.createElement('div');
+    info.className = 'import-file-info';
+    const nameEl = document.createElement('div');
+    nameEl.className = 'import-file-name';
+    nameEl.textContent = entry.file.name;
+    nameEl.title = entry.file.name;
+    const metaEl = document.createElement('div');
+    metaEl.className = 'import-file-meta';
+    const parts = [formatFileSize(entry.file.size)];
+    if (Number.isFinite(entry.durationSec) && entry.durationSec > 0) {
+      parts.push(formatDuration(entry.durationSec));
+    }
+    if (Number.isFinite(entry.sampleRate) && entry.sampleRate > 0) {
+      parts.push(`${(entry.sampleRate / 1000).toFixed(1).replace(/\.0$/, '')}kHz`);
+    }
+    if (entry.uploadId) parts.push('已上传');
+    metaEl.textContent = parts.join(' · ');
+    info.appendChild(nameEl);
+    info.appendChild(metaEl);
+    row.appendChild(info);
+
+    if (importState.mode === 'stems') {
+      const sel = document.createElement('select');
+      sel.className = 'select-input select-xs import-role-select';
+      sel.setAttribute('aria-label', `${entry.file.name} 的分轨角色`);
+      for (const optDef of IMPORT_STEM_ROLES) {
+        const opt = document.createElement('option');
+        opt.value = optDef.value;
+        opt.textContent = optDef.label;
+        sel.appendChild(opt);
+      }
+      sel.value = entry.role || 'backing';
+      sel.addEventListener('change', () => {
+        entry.role = sel.value;
+      });
+      row.appendChild(sel);
+    }
+
+    const rmBtn = document.createElement('button');
+    rmBtn.type = 'button';
+    rmBtn.className = 'btn btn-xs btn-ghost import-file-remove';
+    rmBtn.textContent = '×';
+    rmBtn.title = '移除此文件';
+    rmBtn.setAttribute('aria-label', `移除 ${entry.file.name}`);
+    rmBtn.addEventListener('click', () => {
+      importState.files.splice(idx, 1);
+      el.importOverwriteWrap?.classList.add('hidden');
+      if (el.importOverwriteCheck) el.importOverwriteCheck.checked = false;
+      setImportError('');
+      renderImportFileList();
+    });
+    row.appendChild(rmBtn);
+
+    el.importFileList.appendChild(row);
+  });
+  updateImportSubmitState();
+}
+
+function applyImportFiles(fileList) {
+  const incoming = Array.from(fileList || []);
+  if (incoming.length === 0) return;
+
+  const caps = importState.capabilities;
+  const maxBytes = caps?.limits?.maxFileBytes || 209715200;
+  const maxStems = caps?.limits?.maxStems || 6;
+  const rejected = [];
+  const accepted = [];
+
+  for (const f of incoming) {
+    const ext = getFileExtLower(f.name);
+    if (!IMPORT_ALLOWED_EXTS.includes(ext)) {
+      rejected.push(`${f.name}（不支持格式，仅限 WAV/FLAC/MP3/M4A/OGG）`);
+      continue;
+    }
+    if (f.size > maxBytes) {
+      rejected.push(`${f.name}（超过 ${Math.round(maxBytes / 1024 / 1024)} MB 上限）`);
+      continue;
+    }
+    accepted.push(f);
+  }
+
+  if (accepted.length > 0) {
+    if (importState.mode === 'stems') {
+      const merged = [...importState.files];
+      for (const f of accepted) {
+        if (merged.length >= maxStems) {
+          rejected.push(`${f.name}（最多支持 ${maxStems} 个分轨）`);
+          continue;
+        }
+        const dup = merged.some((it) => it.file.name === f.name && it.file.size === f.size && it.file.lastModified === f.lastModified);
+        if (!dup) {
+          merged.push({ file: f, role: guessStemRole(f.name), uploadId: null, durationSec: null, sampleRate: null });
+        }
+      }
+      importState.files = merged;
+    } else {
+      const picked = accepted[0];
+      importState.files = [{ file: picked, role: 'full', uploadId: null, durationSec: null, sampleRate: null }];
+      if (accepted.length > 1) {
+        rejected.push('当前模式仅支持单文件，已保留第一个文件（多轨请切换「已有分轨多选」）');
+      }
+    }
+
+    if (el.importTitleInput && !el.importTitleInput.value.trim() && importState.files.length > 0) {
+      el.importTitleInput.value = stripAudioExt(importState.files[0].file.name);
+      updateImportSlugPreview();
+    }
+    el.importOverwriteWrap?.classList.add('hidden');
+    if (el.importOverwriteCheck) el.importOverwriteCheck.checked = false;
+  }
+
+  setImportError(rejected.length > 0 ? rejected.join('；') : '');
+  renderImportFileList();
+}
+
+function setImportMode(mode, { fromUser = true } = {}) {
+  if (!['single', 'demucs4', 'stems'].includes(mode)) return;
+  importState.mode = mode;
+  if (fromUser) importState.modeUserSelected = true;
+  if (mode !== 'stems' && importState.files.length > 1) {
+    importState.files = [importState.files[0]];
+  }
+  el.importOverwriteWrap?.classList.add('hidden');
+  if (el.importOverwriteCheck) el.importOverwriteCheck.checked = false;
+  setImportError('');
+  syncImportModeUi();
+  renderImportFileList();
+}
+
+async function fetchImportCapabilities({ refresh = false } = {}) {
+  if (el.btnImportRefreshCaps) {
+    el.btnImportRefreshCaps.disabled = true;
+    el.btnImportRefreshCaps.textContent = '检测中…';
+  }
+  try {
+    const url = refresh ? '/api/import/capabilities?refresh=1' : '/api/import/capabilities';
+    const res = await fetch(url);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `检测导入能力失败 (${res.status})`);
+    }
+    importState.capabilities = data;
+    if (!importState.modeUserSelected) {
+      importState.mode = data.demucs?.available ? 'demucs4' : 'single';
+    }
+    if (data.ffmpeg?.available && el.importFormatSelect) {
+      el.importFormatSelect.value = 'flac';
+    }
+    syncImportModeUi();
+    if (refresh) {
+      setImportError('');
+      showBanner(
+        data.demucs?.available
+          ? `已检测到 Demucs（${data.demucs.deviceHint === 'mps' ? 'Apple MPS 加速' : 'CPU 模式'}），可使用 AI 自动拆 4 轨`
+          : '仍未检测到 Demucs，可继续使用单曲直导或已有分轨多选',
+        data.demucs?.available ? 'info' : 'warn',
+        3200
+      );
+    }
+  } catch (err) {
+    setImportError(`无法检测本机导入能力：${err.message}`);
+  } finally {
+    if (el.btnImportRefreshCaps) {
+      el.btnImportRefreshCaps.disabled = false;
+      el.btnImportRefreshCaps.textContent = '重新检测';
+    }
+  }
+}
+
+async function copyDemucsCommand() {
+  const cmd = el.importDemucsCmd?.textContent?.trim();
+  if (!cmd) return;
+  let copied = false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      copied = true;
+    } catch {}
+  }
+  if (!copied) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = cmd;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand('copy');
+      ta.remove();
+    } catch {}
+  }
+  if (el.btnImportCopyCmd) {
+    el.btnImportCopyCmd.textContent = copied ? '已复制 ✓' : '复制失败';
+    setTimeout(() => {
+      if (el.btnImportCopyCmd) el.btnImportCopyCmd.textContent = '复制命令';
+    }, 1800);
+  }
+}
+
+function openImportModal() {
+  if (!el.importAudioModal) return;
+  closeFileMenu();
+  if (state.topbarMoreOpen) {
+    state.topbarMoreOpen = false;
+    syncTopbarMoreUi();
+  }
+  importState.runInBg = false;
+  el.importAudioModal.classList.remove('hidden');
+
+  if (isImportBusy()) {
+    showImportView('progress');
+    updateImportBgBar();
+    return;
+  }
+
+  importState.modeUserSelected = false;
+  setImportError('');
+  el.importOverwriteWrap?.classList.add('hidden');
+  if (el.importOverwriteCheck) el.importOverwriteCheck.checked = false;
+  showImportView('form');
+  syncImportModeUi();
+  renderImportFileList();
+  updateImportSlugPreview();
+  updateImportBgBar();
+  fetchImportCapabilities({ refresh: false });
+}
+
+function closeImportModal() {
+  if (!el.importAudioModal || el.importAudioModal.classList.contains('hidden')) return;
+  if (isImportBusy()) {
+    // Never accidentally cancel an active job on Escape/backdrop click
+    importState.runInBg = true;
+    el.importAudioModal.classList.add('hidden');
+    updateImportBgBar();
+    showBanner('音频导入任务已转为后台运行，完成后将自动打开新歌', 'info', 3000);
+    return;
+  }
+  el.importAudioModal.classList.add('hidden');
+  updateImportBgBar();
+}
+
+function stopImportPolling() {
+  importState.pollToken += 1;
+  if (importState.pollTimer) {
+    clearTimeout(importState.pollTimer);
+    importState.pollTimer = null;
+  }
+}
+
+function updateImportProgressUi({ stage, progress, elapsedMs, logTail, warnings }) {
+  if (stage !== undefined) importState.jobStage = stage;
+  if (Number.isFinite(progress)) importState.jobProgress = Math.max(0, Math.min(1, progress));
+  if (Number.isFinite(elapsedMs)) importState.jobElapsedMs = elapsedMs;
+  if (logTail !== undefined) importState.jobLogTail = logTail;
+  if (Array.isArray(warnings)) importState.jobWarnings = warnings;
+
+  if (el.importJobStage) el.importJobStage.textContent = importState.jobStage || '正在处理…';
+  if (el.importJobElapsed) el.importJobElapsed.textContent = `${(importState.jobElapsedMs / 1000).toFixed(1)}s`;
+  if (el.importJobProgressBar) {
+    el.importJobProgressBar.style.width = `${Math.round(importState.jobProgress * 100)}%`;
+  }
+  if (el.importJobLogTail) {
+    el.importJobLogTail.textContent = importState.jobLogTail || '正在处理…';
+  }
+  if (el.importJobWarnings) {
+    if (importState.jobWarnings.length > 0) {
+      el.importJobWarnings.innerHTML = importState.jobWarnings.map((w) => `<div>⚠ ${escapeHtml(w)}</div>`).join('');
+      el.importJobWarnings.classList.remove('hidden');
+    } else {
+      el.importJobWarnings.innerHTML = '';
+      el.importJobWarnings.classList.add('hidden');
+    }
+  }
+  updateImportBgBar();
+}
+
+function formatImportErrorStatus(status, data, fallback) {
+  if (status === 413) return data?.error || '文件超出大小上限（单文件最大 200 MB）';
+  if (status === 403) return data?.error || '请求被安全策略拒绝（仅允许本机回环地址访问）';
+  if (data?.error) return data.error;
+  return `${fallback} (${status})`;
+}
+
+async function uploadImportFiles() {
+  const total = importState.files.length;
+  const uploadedIds = [];
+  for (let i = 0; i < total; i++) {
+    const entry = importState.files[i];
+    if (entry.uploadId) {
+      uploadedIds.push(entry.uploadId);
+      continue;
+    }
+    updateImportProgressUi({
+      stage: `正在上传文件 (${i + 1}/${total})：${entry.file.name}`,
+      progress: 0.04 + (i / total) * 0.14,
+      elapsedMs: 0,
+      logTail: `POST /api/import/upload · ${formatFileSize(entry.file.size)}`,
+      warnings: []
+    });
+
+    const controller = new AbortController();
+    importState.uploadAbort = controller;
+    let res;
+    try {
+      res = await fetch('/api/import/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-File-Name': encodeURIComponent(entry.file.name)
+        },
+        body: entry.file,
+        signal: controller.signal
+      });
+    } finally {
+      if (importState.uploadAbort === controller) importState.uploadAbort = null;
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(formatImportErrorStatus(res.status, data, '上传失败'));
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
+    entry.uploadId = data.uploadId;
+    if (Number.isFinite(data.durationSec)) entry.durationSec = data.durationSec;
+    if (Number.isFinite(data.sampleRate)) entry.sampleRate = data.sampleRate;
+    uploadedIds.push(data.uploadId);
+  }
+  return uploadedIds;
+}
+
+function resetImportFormFiles() {
+  importState.files = [];
+  if (el.importAudioFileInput) el.importAudioFileInput.value = '';
+  if (el.importTitleInput) el.importTitleInput.value = '';
+  if (el.importSlugInput) el.importSlugInput.value = '';
+  el.importOverwriteWrap?.classList.add('hidden');
+  if (el.importOverwriteCheck) el.importOverwriteCheck.checked = false;
+  if (el.importMoreOptions) el.importMoreOptions.open = false;
+  updateImportSlugPreview();
+  renderImportFileList();
+}
+
+function startImportPolling(jobId) {
+  stopImportPolling();
+  const token = importState.pollToken;
+  importState.activeJobId = jobId;
+  importState.jobStatus = 'queued';
+  updateImportBgBar();
+
+  const tick = async () => {
+    if (token !== importState.pollToken || importState.activeJobId !== jobId) return;
+    try {
+      const res = await fetch(`/api/import/jobs/${encodeURIComponent(jobId)}`);
+      const data = await res.json().catch(() => ({}));
+      if (token !== importState.pollToken) return;
+      if (!res.ok) {
+        throw new Error(formatImportErrorStatus(res.status, data, '查询任务状态失败'));
+      }
+
+      importState.jobStatus = data.status;
+      updateImportProgressUi({
+        stage: data.stage || (data.status === 'queued' ? '排队中…' : '正在处理…'),
+        progress: typeof data.progress === 'number' ? data.progress : importState.jobProgress,
+        elapsedMs: typeof data.elapsedMs === 'number' ? data.elapsedMs : importState.jobElapsedMs,
+        logTail: data.logTail || '',
+        warnings: Array.isArray(data.warnings) ? data.warnings : []
+      });
+
+      if (data.status === 'done') {
+        stopImportPolling();
+        importState.activeJobId = null;
+        importState.runInBg = false;
+        updateImportBgBar();
+        const result = data.result || {};
+        const warnings = Array.isArray(result.warnings) && result.warnings.length > 0
+          ? result.warnings
+          : (Array.isArray(data.warnings) ? data.warnings : []);
+        const targetSlug = result.slug || data.slug;
+        const displayTitle = result.title || data.title || targetSlug;
+        try {
+          await fetchSongsList();
+          if (targetSlug) await loadSong(targetSlug);
+        } catch (loadErr) {
+          showBanner(`歌曲已导入，但自动加载失败：${loadErr.message}`, 'warn', 7000);
+        }
+        el.importAudioModal?.classList.add('hidden');
+        showImportView('form');
+        resetImportFormFiles();
+        const metaParts = [];
+        if (result.stemCount) metaParts.push(`${result.stemCount} 轨`);
+        if (result.format) metaParts.push(String(result.format).toUpperCase());
+        const baseMsg = `已导入「${displayTitle}」${metaParts.length ? `（${metaParts.join(' · ')}）` : ''}`;
+        if (warnings.length > 0) {
+          showBanner(`${baseMsg} — 注意：${warnings.join('；')}`, 'warn', 9000);
+        } else {
+          showBanner(baseMsg, 'info', 4500);
+        }
+        return;
+      }
+
+      if (data.status === 'failed') {
+        stopImportPolling();
+        importState.activeJobId = null;
+        importState.runInBg = false;
+        updateImportBgBar();
+        showImportView('form');
+        renderImportFileList();
+        el.importAudioModal?.classList.remove('hidden');
+        setImportError(`导入失败：${data.error || '未知错误'}`);
+        showBanner(`音频导入失败：${data.error || '未知错误'}`, 'error', 0);
+        return;
+      }
+
+      if (data.status === 'cancelled') {
+        stopImportPolling();
+        importState.activeJobId = null;
+        importState.runInBg = false;
+        updateImportBgBar();
+        showImportView('form');
+        renderImportFileList();
+        setImportError('');
+        showBanner('已取消音频导入任务', 'info', 3000);
+        return;
+      }
+    } catch (err) {
+      if (token !== importState.pollToken) return;
+      stopImportPolling();
+      importState.activeJobId = null;
+      importState.jobStatus = 'failed';
+      importState.runInBg = false;
+      updateImportBgBar();
+      showImportView('form');
+      renderImportFileList();
+      el.importAudioModal?.classList.remove('hidden');
+      setImportError(`轮询任务状态失败：${err.message}`);
+      return;
+    }
+
+    if (token === importState.pollToken) {
+      importState.pollTimer = setTimeout(tick, 700);
+    }
+  };
+
+  tick();
+}
+
+async function handleImportSubmit(e) {
+  e.preventDefault();
+  if (isImportBusy()) return;
+  if (importState.files.length === 0) {
+    setImportError('请先选择要导入的音频文件');
+    return;
+  }
+  if (importState.mode === 'stems' && importState.files.length < 2) {
+    setImportError('已有分轨模式请至少选择 2 个分轨文件（单文件请切换到「单曲直导」）');
+    return;
+  }
+  if (importState.mode === 'demucs4' && importState.capabilities && !importState.capabilities.demucs?.available) {
+    setImportError('本机未安装 Demucs，请切换到「单曲直导」或先安装后点击「重新检测」');
+    return;
+  }
+
+  const customSlug = (el.importSlugInput?.value || '').trim();
+  if (customSlug && !isValidSongSlug(customSlug)) {
+    if (el.importMoreOptions) el.importMoreOptions.open = true;
+    setImportError('工程 ID（Slug）不合法：须以英文字母、数字或下划线开头，仅允许 ASCII 字母、数字、-、_');
+    el.importSlugInput?.focus();
+    return;
+  }
+
+  const bpmRaw = Number(el.importBpmInput?.value);
+  const bpm = Number.isFinite(bpmRaw) ? Math.max(60, Math.min(200, Math.round(bpmRaw))) : 120;
+  if (el.importBpmInput) el.importBpmInput.value = String(bpm);
+
+  const title = (el.importTitleInput?.value || '').trim() || stripAudioExt(importState.files[0].file.name);
+  const format = el.importFormatSelect?.value || 'flac';
+  const overwrite = Boolean(el.importOverwriteCheck?.checked);
+
+  setImportError('');
+  importState.uploading = true;
+  importState.runInBg = false;
+  showImportView('progress');
+  updateImportProgressUi({
+    stage: '准备上传音频文件…',
+    progress: 0.03,
+    elapsedMs: 0,
+    logTail: '',
+    warnings: []
+  });
+
+  try {
+    const uploadIds = await uploadImportFiles();
+    updateImportProgressUi({
+      stage: '正在创建导入任务…',
+      progress: 0.2,
+      logTail: 'POST /api/import/jobs'
+    });
+
+    const payload = {
+      mode: importState.mode,
+      uploadIds,
+      title,
+      bpm,
+      format,
+      overwrite
+    };
+    if (customSlug) payload.slug = customSlug;
+    if (importState.mode === 'stems') {
+      payload.stemRoles = importState.files.map((entry) => ({
+        uploadId: entry.uploadId,
+        role: entry.role || 'backing',
+        label: stripAudioExt(entry.file.name)
+      }));
+    }
+
+    const res = await fetch('/api/import/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 409 && data.code === 'SLUG_EXISTS') {
+      importState.uploading = false;
+      showImportView('form');
+      renderImportFileList();
+      if (el.importMoreOptions) el.importMoreOptions.open = true;
+      if (el.importSlugInput && !el.importSlugInput.value.trim() && data.slug) {
+        el.importSlugInput.value = data.slug;
+        updateImportSlugPreview();
+      }
+      el.importOverwriteWrap?.classList.remove('hidden');
+      if (el.importOverwriteCheck) el.importOverwriteCheck.checked = false;
+      setImportError(`目标工程「${data.slug}」已存在。请修改 Slug，或勾选下方「确认覆盖原文件」后重试。`);
+      el.importOverwriteCheck?.focus();
+      return;
+    }
+    if (!res.ok) {
+      throw new Error(formatImportErrorStatus(res.status, data, '创建导入任务失败'));
+    }
+
+    importState.uploading = false;
+    startImportPolling(data.jobId);
+  } catch (err) {
+    importState.uploading = false;
+    if (err?.name === 'AbortError') {
+      showImportView('form');
+      renderImportFileList();
+      updateImportBgBar();
+      showBanner('已取消上传', 'info', 2500);
+      return;
+    }
+    showImportView('form');
+    renderImportFileList();
+    updateImportBgBar();
+    setImportError(err.message || '导入请求失败');
+  }
+}
+
+async function handleCancelImportJob() {
+  if (importState.uploading && importState.uploadAbort) {
+    importState.uploadAbort.abort();
+    return;
+  }
+  const jobId = importState.activeJobId;
+  if (!jobId) return;
+  if (el.btnImportCancelJob) el.btnImportCancelJob.disabled = true;
+  if (el.btnImportBgCancel) el.btnImportBgCancel.disabled = true;
+  try {
+    const res = await fetch(`/api/import/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(formatImportErrorStatus(res.status, data, '取消任务失败'));
+    stopImportPolling();
+    importState.activeJobId = null;
+    importState.jobStatus = 'cancelled';
+    importState.runInBg = false;
+    updateImportBgBar();
+    showImportView('form');
+    renderImportFileList();
+    setImportError('');
+    showBanner('已取消音频导入任务', 'info', 3000);
+  } catch (err) {
+    setImportError(`取消失败：${err.message}`);
+    showBanner(`取消任务失败：${err.message}`, 'error', 5000);
+  } finally {
+    if (el.btnImportCancelJob) el.btnImportCancelJob.disabled = false;
+    if (el.btnImportBgCancel) el.btnImportBgCancel.disabled = false;
+  }
+}
+
 // ── Event Bindings ─────────────────────────────────────────────────────────
 
 el.songSelect.addEventListener('change', async () => {
@@ -4307,11 +5231,22 @@ el.btnPlay.addEventListener('click', () => {
 el.btnSoloVocal.addEventListener('click', () => {
   const vocal = findAudioTrack('vocals');
   if (!vocal) return;
-  const isOnlyVocal = Boolean(vocal.solo) && getAudioTracks().every((t) => t.id === 'vocals' || !t.solo);
-  const nextSolo = !isOnlyVocal;
-  for (const t of getAudioTracks()) t.solo = t.id === 'vocals' ? nextSolo : false;
-  for (const id of TRACK_IDS) if (state.song?.tracks?.[id]) state.song.tracks[id].solo = false;
+  const nextSolo = !isVocalOnlySolo();
+  if (nextSolo) {
+    vocal.muted = false;
+    vocal.solo = true;
+    for (const t of getAudioTracks()) {
+      if (t.id !== 'vocals') t.solo = false;
+    }
+    for (const id of TRACK_IDS) {
+      if (state.song?.tracks?.[id]) state.song.tracks[id].solo = false;
+    }
+    state.activeMixPreset = null;
+  } else {
+    vocal.solo = false;
+  }
   markDirty({ immediateHistory: true });
+  renderMixPresetStrip();
   renderMixer();
   drawAllStemWaveforms();
   updateSoloVocalButton();
@@ -4412,6 +5347,55 @@ el.btnMasterBypass?.addEventListener('click', () => {
 });
 
 el.btnWebMidi?.addEventListener('click', handleConnectWebMidi);
+
+el.btnImportAudio?.addEventListener('click', openImportModal);
+el.btnImportAudioInline?.addEventListener('click', openImportModal);
+el.btnCloseImportModal?.addEventListener('click', closeImportModal);
+el.btnImportCancel?.addEventListener('click', closeImportModal);
+el.btnImportRunBg?.addEventListener('click', closeImportModal);
+el.btnImportBgOpen?.addEventListener('click', openImportModal);
+el.btnImportBgCancel?.addEventListener('click', handleCancelImportJob);
+el.btnImportCancelJob?.addEventListener('click', handleCancelImportJob);
+el.btnImportCopyCmd?.addEventListener('click', copyDemucsCommand);
+el.btnImportRefreshCaps?.addEventListener('click', () => fetchImportCapabilities({ refresh: true }));
+el.importFormView?.addEventListener('submit', handleImportSubmit);
+el.importAudioModal?.addEventListener('click', (e) => {
+  if (e.target === el.importAudioModal) closeImportModal();
+});
+el.importModeGroup?.addEventListener('click', (e) => {
+  const btn = e.target.closest('.import-mode-btn');
+  if (!btn) return;
+  setImportMode(btn.dataset.mode, { fromUser: true });
+});
+el.importDropzone?.addEventListener('click', () => el.importAudioFileInput?.click());
+el.importDropzone?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') {
+    e.preventDefault();
+    el.importAudioFileInput?.click();
+  }
+});
+el.importDropzone?.addEventListener('dragover', (e) => {
+  e.preventDefault();
+  el.importDropzone.classList.add('dragover');
+});
+el.importDropzone?.addEventListener('dragleave', () => {
+  el.importDropzone.classList.remove('dragover');
+});
+el.importDropzone?.addEventListener('drop', (e) => {
+  e.preventDefault();
+  el.importDropzone.classList.remove('dragover');
+  if (e.dataTransfer?.files?.length) applyImportFiles(e.dataTransfer.files);
+});
+el.importAudioFileInput?.addEventListener('change', (e) => {
+  if (e.target.files?.length) applyImportFiles(e.target.files);
+  e.target.value = '';
+});
+el.importTitleInput?.addEventListener('input', updateImportSlugPreview);
+el.importSlugInput?.addEventListener('input', () => {
+  el.importOverwriteWrap?.classList.add('hidden');
+  if (el.importOverwriteCheck) el.importOverwriteCheck.checked = false;
+  updateImportSlugPreview();
+});
 
 el.btnImportLrc.addEventListener('click', openLrcModal);
 el.btnEditLrcInline.addEventListener('click', openLrcModal);
@@ -4639,6 +5623,10 @@ window.addEventListener('keydown', (e) => {
     if (state.topbarMoreOpen) {
       state.topbarMoreOpen = false;
       syncTopbarMoreUi();
+    }
+    if (el.importAudioModal && !el.importAudioModal.classList.contains('hidden')) {
+      closeImportModal();
+      return;
     }
     if (el.confirmModal && !el.confirmModal.classList.contains('hidden')) {
       closeConfirmModal(false);

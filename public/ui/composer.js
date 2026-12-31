@@ -349,8 +349,14 @@ export function applyMixPreset(baseSong, targetSong, presetId = 'original') {
 
   if (validPreset === 'karaoke') {
     for (const ta of targetAudio) {
+      ta.solo = false;
       if (isVocalStem(ta)) {
         ta.muted = true;
+      }
+    }
+    for (const id of TRACK_IDS) {
+      if (targetSong.tracks?.[id]) {
+        targetSong.tracks[id].solo = false;
       }
     }
     return { changed: true, presetId: validPreset };
