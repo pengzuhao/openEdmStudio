@@ -50,7 +50,7 @@ function parseCliArgs(argv) {
 
 async function resolveSongPath(input) {
   if (!input) {
-    throw new Error('请指定歌曲配置文件路径，例如: songs/neon-protocol.json');
+    throw new Error('请指定歌曲配置文件路径，例如: songs/demos/neon-protocol.json');
   }
   const tried = [];
   const direct = path.resolve(process.cwd(), input);

@@ -10,3 +10,7 @@ creation/
 .archify/
 *.tmp
 *.log
+songs/*
+!songs/demos/
+songs/demos/*
+!songs/demos/neon-protocol.json

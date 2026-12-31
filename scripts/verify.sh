@@ -5,7 +5,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 echo "==> [1/5] Validate valid song config"
-node cli.mjs validate songs/neon-protocol.json
+node cli.mjs validate songs/demos/neon-protocol.json
 
 echo "==> [2/5] Negative test: reject invalid song config"
 BAD_JSON="/tmp/edm-studio-bad-$$.json"
@@ -21,7 +21,7 @@ rm -f "$BAD_JSON"
 echo "OK: invalid config properly rejected"
 
 echo "==> [3/5] Export multi-track MIDI & verify SMF header"
-node cli.mjs midi songs/neon-protocol.json
+node cli.mjs midi songs/demos/neon-protocol.json
 node -e "
 const fs = require('fs');
 const b = fs.readFileSync('exports/neon-protocol.mid');
@@ -72,7 +72,7 @@ kill "$SRV_PID" 2>/dev/null || true
 trap - EXIT
 
 echo "==> [5/5] Full offline WAV + MP3 compilation & audio loudness check"
-node cli.mjs compile songs/neon-protocol.json
+node cli.mjs compile songs/demos/neon-protocol.json
 
 node -e "
 const fs = require('fs');

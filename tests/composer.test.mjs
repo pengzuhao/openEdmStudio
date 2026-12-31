@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readSongJson } from './helpers/find-song.mjs';
+import { readSongJson, makeStemSongFixture } from './helpers/find-song.mjs';
 
 import {
   validateSong,
@@ -48,7 +48,7 @@ test('chord progressions produce valid transposed chords and pass validateSong',
         }
       });
 
-      const stemSong = await loadSong('08-qing-shan-bu-yu');
+      const stemSong = makeStemSongFixture(await loadSong('neon-protocol'));
       stemSong.key = keyStr;
       const res = applyChordProgressionToSong(stemSong, prog.id, { sectionIndex: 0 });
       assert.equal(res.changed, true);
@@ -84,8 +84,8 @@ test('all 5 mix presets validate on stem & synth songs, karaoke mutes vocals onl
   const expectedIds = ['original', 'vocal-clear', 'karaoke', 'club-sub', 'late-hall'];
   assert.deepEqual(MIX_PRESETS.map((p) => p.id), expectedIds);
 
-  const stemBase = await loadSong('08-qing-shan-bu-yu');
   const synthBase = await loadSong('neon-protocol');
+  const stemBase = makeStemSongFixture(synthBase);
 
   const stemWork = structuredClone(stemBase);
   const synthWork = structuredClone(synthBase);

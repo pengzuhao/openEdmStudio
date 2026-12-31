@@ -79,7 +79,7 @@ English | [简体中文](./README.zh-CN.md)
 1. **Select or Author**: Pick one of the 10 multi-track stem songs or `neon-protocol` (grouped in the song selector), or create a new validated JSON file under `songs/`.
 2. **Shape Live**: Press `Space` to play, tweak the 4 Macros or 5 mix presets, loop a stem region or section, sketch ideas with the Chord Assistant or `🎹 键琴` Flashback Capture, and inspect meters in `专家 Pro`.
 3. **Validate & Save**: Press `⌘S` (or click **保存配置**) to run `validateSong()` and atomically write `songs/<slug>.json`. Invalid edits return HTTP `400` without modifying disk.
-4. **Export Masters**: Click **编译导出** in the UI (default: `原生 48kHz / 16-bit WAV`; optional `96k/24b` or `192k/24b FLAC` with mastering polish + upsampling), or run `npm run compile -- songs/neon-protocol.json --quality=standard|hires|master192`.
+4. **Export Masters**: Click **编译导出** in the UI (default: `原生 48kHz / 16-bit WAV`; optional `96k/24b` or `192k/24b FLAC` with mastering polish + upsampling), or run `npm run compile -- songs/demos/neon-protocol.json --quality=standard|hires|master192`.
 
 ---
 
@@ -108,18 +108,18 @@ npm start
 
 ```bash
 # Validate a song config
-npm run validate -- songs/neon-protocol.json
+npm run validate -- songs/demos/neon-protocol.json
 
 # Export multi-track MIDI only (exports/neon-protocol.mid)
-npm run midi -- songs/neon-protocol.json
+npm run midi -- songs/demos/neon-protocol.json
 
 # Headless compile (default: standard 48kHz / 16-bit WAV + 320k MP3 + MIDI)
-npm run compile -- songs/neon-protocol.json
+npm run compile -- songs/demos/neon-protocol.json
 
 # Compile with explicit quality tier (mastering polish + upsampling for hires/master192)
-npm run compile -- songs/neon-protocol.json --quality=standard
-npm run compile -- songs/neon-protocol.json --quality=hires
-npm run compile -- songs/neon-protocol.json --quality=master192
+npm run compile -- songs/demos/neon-protocol.json --quality=standard
+npm run compile -- songs/demos/neon-protocol.json --quality=hires
+npm run compile -- songs/demos/neon-protocol.json --quality=master192
 
 # Full end-to-end verification (positive + negative checks + real audio render)
 npm run verify

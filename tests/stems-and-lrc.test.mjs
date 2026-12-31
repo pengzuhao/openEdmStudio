@@ -8,7 +8,7 @@ import { parseLrc, formatLrc, getActiveLyricIndex, joinLyricTokens } from '../li
 import { encodeWavFromChannels, encodeWav24FromChannels } from '../lib/wav.mjs';
 import { validateSong, isValidSongSlug, songHasEffectiveNotes, evaluateAutomation } from '../lib/schema.mjs';
 import { createStudioServer } from '../server.mjs';
-import { readSongJson } from './helpers/find-song.mjs';
+import { readSongJson, makeStemSongFixture } from './helpers/find-song.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -212,7 +212,7 @@ test('server returns HTTP 400 on malformed URL encoding and POST /api/export/mid
     assert.ok(fullData.midiBytes > 1000);
 
     // 3. MIDI export for stem-only song (empty tracks in arrangement) => hasNotes: false
-    const stemSong = await readSongJson(SONGS_DIR, '08-qing-shan-bu-yu');
+    const stemSong = makeStemSongFixture(neonSong);
     const emptyRes = await fetch(`${base}/api/export/midi?slug=${slugEmpty}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
